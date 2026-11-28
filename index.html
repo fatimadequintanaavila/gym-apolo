@@ -2725,6 +2725,20 @@ function renderEditor(editor, selector) {
     (selectedWeek.dayNames || template.dayNames).forEach((name, index) => option(days, index, name));
     days.value = draft.day;
     const session = selectedWeek.days[draft.day];
+    const addControls = element(exercises, 'div', undefined, 'toolbar');
+    const insertAt = field(addControls, 'Colocar ejercicio', 'select');
+    session.forEach((exercise, index) => {
+      const name = exercise.labels.join(' + ') || 'Ejercicio ' + (index + 1);
+      option(insertAt, index, 'Antes de ' + (index + 1) + '. ' + name);
+    });
+    option(insertAt, session.length, session.length ? 'Al final' : 'Primera posición');
+    insertAt.value = String(session.length);
+    button(addControls, 'Añadir ejercicio', () => {
+      const position = Number(insertAt.value);
+      session.splice(position, 0, {labels: ['Ejercicio nuevo'], sets: '3', reps: '10–12', rir: '', tempo: '', rest: '', note: '', warmup: false, skipped: false});
+      drawSession();
+      exercises.querySelectorAll('.exercise')[position].querySelector('input').focus();
+    });
     session.forEach((exercise, index) => {
       const area = element(exercises, 'div', undefined, 'exercise');
       element(area, 'h3', 'Ejercicio ' + (index + 1));
@@ -2734,6 +2748,21 @@ function renderEditor(editor, selector) {
       labels.placeholder = 'Separa los ejercicios de una superserie con ||';
       labels.addEventListener('input', () => {
         exercise.labels = labels.value.split('||').map(value => value.trim()).filter(Boolean);
+        insertAt.options[index].textContent = 'Antes de ' + (index + 1) + '. ' +
+          (exercise.labels.join(' + ') || 'Ejercicio ' + (index + 1));
+      });
+      const position = field(cells, 'Posición', 'select');
+      position.className = 'exercise-position';
+      position.setAttribute('aria-label', 'Posición del ejercicio ' + (index + 1));
+      for (let target = 0; target < session.length; target++) option(position, target, target + 1);
+      position.value = String(index);
+      position.disabled = session.length < 2;
+      position.addEventListener('change', () => {
+        const target = Number(position.value);
+        session.splice(index, 1);
+        session.splice(target, 0, exercise);
+        drawSession();
+        exercises.querySelectorAll('.exercise-position')[target].focus();
       });
       const kind = field(cells, 'Tipo', 'select');
       option(kind, 'normal', 'Serie efectiva');
@@ -2761,11 +2790,6 @@ function renderEditor(editor, selector) {
         session.splice(index, 1);
         drawSession();
       });
-    });
-    button(exercises, 'Añadir ejercicio', () => {
-      session.push({labels: ['Ejercicio nuevo'], sets: '3', reps: '10–12', rir: '', tempo: '', rest: '', note: '', warmup: false, skipped: false});
-      drawSession();
-      exercises.querySelectorAll('.exercise')[session.length - 1].querySelector('input').focus();
     });
   }
   weeks.addEventListener('change', () => { draft.week = Number(weeks.value); draft.day = 0; drawSession(); });
