@@ -114,7 +114,9 @@ button.m{border:1px solid color-mix(in srgb,var(--acc) 50%,transparent);color:va
 .sr{min-height:3.2rem;border-radius:.7rem;background:var(--card2);margin-top:.28rem;padding:.2rem .3rem}
 .sr[data-done=true]{background:color-mix(in srgb,var(--ok) 20%,var(--card2))}
 .sr .sn{font-weight:750;color:var(--mut)}
-.prev{font-size:.82rem;color:var(--mut)}
+.prev{font-size:.82rem;color:var(--mut);line-height:1.25;overflow-wrap:anywhere}
+.prev-weight{color:var(--ink);font-weight:650}
+.prev-weight,.prev-reps{display:inline-block;max-width:100%}
 .kg{width:100%;min-height:2.7rem;border:1px solid #46514a;background:#0d0f0e;color:var(--ink);border-radius:.6rem;text-align:center;font:inherit;font-size:1.05rem;font-weight:650}
 .kg::placeholder{color:#5f6b64}.kg[aria-invalid=true]{border-color:var(--bad)}.kg[data-saved=true]{border-color:var(--ok)}
 .series-toggle{position:relative;width:2.75rem;height:2.75rem;margin-inline:auto;display:grid;place-items:center;cursor:pointer}
@@ -557,15 +559,18 @@ document.querySelectorAll('#timerDialog [data-seconds]').forEach(button=>{
 });
 
 /* ---------- datos de series ---------- */
-function prevKg(w,d,name,n){
-  const id=dayId(w,d);
+function previousSeries(w,d,name,n){
+  const id=dayId(w,d), weeks=W();
   for(let i=w-1;i>=0;i--){
-    const previous=W()[i].dayIds?.indexOf(id)??id-1;
-    if(previous<0||!W()[i].days[previous])continue;
-    const v=rd('peso-serie:'+exKey(i,previous,name)+':'+n);
-    if(v)return v;
+    const previous=weeks[i].dayIds?.indexOf(id)??id-1;
+    if(previous<0||!weeks[i].days[previous])continue;
+    const key=exKey(i,previous,name)+':'+n;
+    if(rd('serie-hecha:'+key)==='omitida')continue;
+    const kg=rd('peso-serie:'+key)||'';
+    const reps=rd('reps-serie:'+key)||'';
+    if(kg||validReps(reps))return {week:i,kg,reps:validReps(reps)?reps:''};
   }
-  return'';
+  return null;
 }
 function sessionRows(w,d,all,weeks=W(),read=rd){
   const rows=[];
@@ -1144,10 +1149,19 @@ function setComplete(card,entry,header){
   };
 }
 function chips(box,items,sel,fn){box.replaceChildren();items.forEach((it,i)=>{const b=el(box,'button','chip'+(it.cls?' '+it.cls:''));b.type='button';b.innerHTML=it.html;b.setAttribute('aria-pressed',String(it.id===sel));if(it.theme)b.dataset.theme=it.theme;b.onclick=()=>fn(it.id)})}
-function setRow(list,e,k,name,n){const row=el(list,'div','sr'),prev=prevKg(week,day,name,n);
+function setRow(list,e,k,name,n){const row=el(list,'div','sr'),prev=previousSeries(week,day,name,n);
   el(row,'span','sn',n);
-  el(row,'span','prev',prev?prev+' kg':'—').title='Semana anterior';
-  const i=el(row,'input','kg');i.inputMode='decimal';i.autocomplete='off';i.enterKeyHint='done';i.placeholder=prev||'kg';i.setAttribute('aria-label','Kilos serie '+n+' de '+name);
+  const before=el(row,'span','prev');
+  if(prev){
+    if(prev.kg)el(before,'span','prev-weight',prev.kg+' kg');
+    if(prev.kg&&prev.reps)before.append(' ');
+    if(prev.reps)el(before,'span','prev-reps',(prev.kg?'× ':'')+prev.reps+' reps');
+    before.title='Registrado en la semana '+(prev.week+1);
+  }else{
+    before.textContent='—';
+    before.title='Sin registro anterior';
+  }
+  const i=el(row,'input','kg');i.inputMode='decimal';i.autocomplete='off';i.enterKeyHint='done';i.placeholder=prev?.kg||'kg';i.setAttribute('aria-label','Kilos serie '+n+' de '+name);
   i.value=rd('peso-serie:'+k+':'+n)||'';i.dataset.saved=String(i.value!=='');
   i.oninput=()=>{const v=i.value.trim();if(v&&!/^(?:\d+(?:[.,]\d*)?|[.,]\d+)$/.test(v)){i.setAttribute('aria-invalid','true');return}
     i.removeAttribute('aria-invalid');sv('peso-serie:'+k+':'+n,v)||toast('No se pudo guardar en este dispositivo');i.dataset.saved=String(v!=='')};
