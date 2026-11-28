@@ -174,7 +174,32 @@ input[type=text]{width:100%;min-height:2.8rem;border:1px solid #46514a;backgroun
 .portal .toolbar { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
 .portal .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; margin: .65rem 0; }
 .portal .wide { grid-column: 1 / -1; }
-.portal .exercise { border-top: 1px solid #363e34; padding: .65rem 0; }
+.coach-program{margin-top:1.1rem}
+.coach-nav{margin-bottom:.7rem}
+.coach-nav .chips{position:relative}
+.coach-nav .chip{min-height:44px}
+.coach-nav .chip[aria-pressed=true]{box-shadow:inset 0 0 0 1px var(--bk)}
+.coach-nav .day-choices{flex-wrap:wrap}
+.coach-nav .day-choices .chip{min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.coach-day .hero h2{margin:.3rem 0 .2rem;font-size:clamp(1.45rem,5vw,2.05rem);line-height:1.12;letter-spacing:-.025em;overflow-wrap:anywhere}
+.coach-day .session-settings{margin-top:.65rem;border-top:1px solid var(--line)}
+.coach-day .session-settings .grid{margin-top:.25rem}
+.coach-day .session-settings p{margin:0}
+.coach-day .add-exercise{align-items:end;margin:.85rem 0}
+.coach-day .add-exercise label{flex:1 1 13rem}
+.coach-day .add-exercise select{max-width:100%;text-overflow:ellipsis}
+.coach-day .exercise[open]{border-color:color-mix(in srgb,var(--bk) 45%,var(--line))}
+.coach-day .exercise>summary{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:start;gap:.65rem;min-height:44px}
+.coach-day .exercise>summary::after,.coach-day .session-settings>summary::after{content:'▸';color:var(--bk);font-size:1rem;line-height:1.9rem}
+.coach-day .exercise[open]>summary::after,.coach-day .session-settings[open]>summary::after{content:'▾'}
+.coach-day .session-settings>summary{justify-content:space-between}
+.coach-day .exercise .exercise-name{display:grid;gap:.18rem;color:var(--ink);overflow-wrap:anywhere;line-height:1.3}
+.coach-day .exercise-name strong{display:block;font-size:1rem}
+.coach-day .exercise-name strong+strong{margin-top:.2rem}
+.coach-day .exercise-name .tag{margin:0}
+.coach-day .exercise-name .meta{margin:.2rem 0 0}
+.coach-day .exercise .grid{padding-top:.65rem;border-top:1px solid var(--line)}
+.coach-day .exercise-section{margin-top:1.15rem}
 .portal .muted { color: #a6ad9e; }
 .portal button:disabled { opacity: .48; cursor: default; }
 #portalStatus { color: #d4e2bc; min-height: 1.3em; }
@@ -387,12 +412,12 @@ const el=(p,t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=
 const member=()=>P.member||'';
 let week=0, day=0;
 let tt;const toast=m=>{const t=$('#toast');t.textContent=m;t.style.display='block';clearTimeout(tt);tt=setTimeout(()=>t.style.display='none',2800)};
-const blockOf=w=>{
-  const plan=W()[w];
+function planBlock(plan,blocks){
   if(!plan.number)return {name:'',theme:'accumulation'};
-  if(!plan.dayNames)return P.blocks[plan.number-1]||P.blocks[0];
-  return {name:plan.block,theme:P.blocks[(plan.number-1)%P.blocks.length].theme};
-};
+  if(!plan.dayNames)return blocks[plan.number-1]||blocks[0];
+  return {name:plan.block,theme:blocks[(plan.number-1)%blocks.length].theme};
+}
+const blockOf=w=>planBlock(W()[w],P.blocks);
 const namesFor=w=>W()[w].dayNames||P.dayNames;
 const dayId=(w,d,weeks=W())=>weeks[w].dayIds?.[d]??d+1;
 const exKey=(w,d,n,weeks=W())=>[w,dayId(w,d,weeks)-1,n.toLocaleLowerCase('es')].join(':');
@@ -432,9 +457,9 @@ function durationText(target,seconds){
 function plannedSession(plan,d){
   return plan.days[d].length===0||plan.days[d].some(exercise=>!exercise.skipped);
 }
-function dayNumber(w,d){
-  const ids=W()[w].dayIds;
-  return ids?.some((id,index)=>index>0&&id<ids[index-1])?d+1:dayId(w,d);
+function dayNumber(w,d,weeks=W()){
+  const ids=weeks[w].dayIds;
+  return ids?.some((id,index)=>index>0&&id<ids[index-1])?d+1:dayId(w,d,weeks);
 }
 function sessionState(w,d,weeks=W(),read=rd){
   const value=read(finishKey(w,d,weeks))||'';
@@ -2901,7 +2926,6 @@ function renderEditor(editor, selector) {
       if(draft.revision!==null)newCycle.checked=true;
       draft.week = 0;
       draft.day = 0;
-      updateWeeks();
       drawSession();
       publish.disabled = false;
       const counts=[...new Set(plan.map(week=>week.days.length))].join(' / ');
@@ -2919,7 +2943,8 @@ function renderEditor(editor, selector) {
     if(invalidWeek>=0){
       const invalidDay=draft.weeks[invalidWeek].dayDurations.findIndex(target=>target!==null&&!validTarget(target));
       draft.week=invalidWeek;draft.day=invalidDay;
-      updateWeeks();drawSession();
+      drawSession();
+      exercises.querySelector('.session-settings').open=true;
       exercises.querySelector('.session-minutes').focus();
       throw new Error('Escribe los dos tiempos en minutos, del 1 al 1440, con el mínimo igual o inferior al máximo.');
     }
@@ -2952,26 +2977,76 @@ function renderEditor(editor, selector) {
   button(tools, 'Recargar ficha', () => {
     if (window.confirm('¿Recargar la ficha y descartar las ediciones sin guardar?')) return openEditor(editor, draft.member, selector);
   });
-  const grid = element(panel, 'div', undefined, 'grid');
-  const weeks = field(grid, 'Semana', 'select');
-  const days = field(grid, 'Día', 'select');
-  const exercises = element(panel, 'div');
-  function updateWeeks() {
-    weeks.replaceChildren();
-    draft.weeks.forEach((week, index) => option(weeks, index, 'Semana ' + (index + 1) + (week.block ? ' · ' + week.block : '')));
-    weeks.value = draft.week;
+  const program=element(panel,'div',undefined,'coach-program');
+  const nav=element(program,'div',undefined,'coach-nav');
+  const choices=(label,className='chips')=>{
+    const group=element(nav,'div');
+    element(group,'p',label,'lbl');
+    const row=element(group,'div',undefined,className);
+    row.setAttribute('role','group');
+    row.setAttribute('aria-label',label);
+    return row;
+  };
+  const blocks=choices('Bloque');
+  const weeks=choices('Semana');
+  const days=choices('Día','chips day-choices');
+  const exercises=element(program,'div',undefined,'coach-day');
+  const expanded=new WeakMap();
+  function openExercise(index){
+    const card=exercises.querySelectorAll('.exercise')[index];
+    card.open=true;
+    return card;
   }
   function drawSession() {
-    const selectedWeek = draft.weeks[draft.week];
-    grid.hidden = !selectedWeek;
+    const selectedWeek=draft.weeks[draft.week];
+    program.hidden=!selectedWeek;
     exercises.replaceChildren();
-    if (!selectedWeek) return;
-    days.replaceChildren();
+    if(!selectedWeek)return;
+    const block=planBlock(selectedWeek,template.blocks);
+    program.dataset.theme=block.theme;
+    const groups=new Map();
+    const weekItems=[];
+    draft.weeks.forEach((plan,index)=>{
+      const phase=planBlock(plan,template.blocks);
+      if(!groups.has(plan.number)){
+        groups.set(plan.number,{id:index,theme:phase.theme,html:'<b>'+esc(phase.name||'Semanas sin bloque')+'</b>'});
+      }
+      if(plan.number===selectedWeek.number){
+        weekItems.push({id:index,html:'<b>Semana '+(index+1)+'</b>'+(plan.percentage===null?'':esc(plan.percentage)+'%')});
+      }
+    });
+    function selectWeek(index,row){
+      if(index===draft.week)return;
+      draft.week=index;
+      draft.day=0;
+      drawSession();
+      row.querySelector('[aria-pressed=true]')?.focus({preventScroll:true});
+    }
+    blocks.parentElement.hidden=!draft.weeks.some(plan=>plan.number);
+    const activeBlock=groups.get(selectedWeek.number).id;
+    chips(blocks,[...groups.values()],activeBlock,index=>{if(index!==activeBlock)selectWeek(index,blocks);});
+    chips(weeks,weekItems,draft.week,index=>selectWeek(index,weeks));
+    for(const row of [blocks,weeks]){
+      const chip=row.querySelector('[aria-pressed=true]');
+      const left=chip.offsetLeft;
+      if(left<row.scrollLeft||left+chip.offsetWidth>row.scrollLeft+row.clientWidth)row.scrollLeft=left;
+    }
     const names=selectedWeek.dayNames||template.dayNames;
-    names.forEach((name,index)=>option(days,index,name));
-    days.value = draft.day;
-    const session = selectedWeek.days[draft.day];
-    const sessionInfo=element(exercises,'div',undefined,'grid');
+    chips(days,names.map((name,index)=>({
+      id:index,html:'<b>D'+dayNumber(draft.week,index,draft.weeks)+'</b>'+esc(name||'Día sin título')
+    })),draft.day,index=>{
+      draft.day=index;
+      drawSession();
+      days.querySelector('[aria-pressed=true]')?.focus({preventScroll:true});
+    });
+    const session=selectedWeek.days[draft.day];
+    const hero=element(exercises,'section',undefined,'hero');
+    const context=[block.name,'Semana '+(draft.week+1),'Día '+dayNumber(draft.week,draft.day,draft.weeks)];
+    element(hero,'div',context.filter(Boolean).join(' · '),'k');
+    const dayTitle=element(hero,'h2',names[draft.day]||'Día sin título');
+    const settings=element(hero,'details',undefined,'session-settings');
+    element(settings,'summary','Editar día');
+    const sessionInfo=element(settings,'div',undefined,'grid');
     const title=field(sessionInfo,'Título del día','input','wide');
     title.type='text';
     title.maxLength=120;
@@ -2980,7 +3055,9 @@ function renderEditor(editor, selector) {
     title.addEventListener('input',()=>{
       selectedWeek.dayNames??=[...names];
       selectedWeek.dayNames[draft.day]=title.value.trim();
-      days.options[draft.day].textContent=title.value.trim()||'Día '+(draft.day+1);
+      const name=title.value.trim()||'Día sin título';
+      dayTitle.textContent=name;
+      days.children[draft.day].lastChild.textContent=name;
     });
     const position=field(sessionInfo,'Posición del día','select','wide');
     selectedWeek.days.forEach((_,index)=>option(position,index,'Día '+(index+1)));
@@ -2995,6 +3072,7 @@ function renderEditor(editor, selector) {
       }
       draft.day=target;
       drawSession();
+      exercises.querySelector('.session-settings').open=true;
       exercises.querySelector('.day-position').focus();
     });
     position.className='day-position';
@@ -3026,10 +3104,11 @@ function renderEditor(editor, selector) {
         selectedWeek.dayDurations?.push(null);
         draft.day=selectedWeek.days.length-1;
         drawSession();
-        exercises.querySelector('input').select();
+        exercises.querySelector('.session-settings').open=true;
+        exercises.querySelector('.session-settings input').select();
       });
     }
-    const addControls = element(exercises, 'div', undefined, 'toolbar');
+    const addControls = element(exercises, 'div', undefined, 'toolbar add-exercise');
     const insertAt = field(addControls, 'Colocar ejercicio', 'select');
     session.forEach((exercise, index) => {
       const name = exercise.labels.join(' + ') || 'Ejercicio ' + (index + 1);
@@ -3041,11 +3120,53 @@ function renderEditor(editor, selector) {
       const position = Number(insertAt.value);
       session.splice(position, 0, {labels: ['Ejercicio nuevo'], sets: '3', reps: '10–12', rir: '', tempo: '', rest: '', note: '', warmup: false, skipped: false});
       drawSession();
-      exercises.querySelectorAll('.exercise')[position].querySelector('input').focus();
+      openExercise(position).querySelector('input').focus();
     });
+    if(!session.length)element(exercises,'p','Este día no tiene ejercicios.','muted');
+    let previousSection='';
+    let effectiveCount=0;
     session.forEach((exercise, index) => {
-      const area = element(exercises, 'div', undefined, 'exercise');
-      element(area, 'h3', 'Ejercicio ' + (index + 1));
+      if(exercise.section&&exercise.section!==previousSection){
+        element(exercises,'h3',[exercise.section,exercise.sectionNote].filter(Boolean).join(' · '),'exercise-section');
+      }
+      previousSection=exercise.section;
+      const area=element(exercises,'details',undefined,'exercise ex');
+      area.open=expanded.get(exercise)===true;
+      area.addEventListener('toggle',()=>{if(area.isConnected)expanded.set(exercise,area.open);});
+      const header=element(area,'summary');
+      const badge=element(header,'span',undefined,'n');
+      badge.setAttribute('aria-hidden','true');
+      const headline=element(header,'span',undefined,'exercise-name');
+      const status=element(headline,'span',undefined,'tag');
+      const names=element(headline,'span');
+      const metrics=element(headline,'span',undefined,'meta');
+      function updateCard(){
+        area.classList.toggle('wu',exercise.warmup&&!exercise.skipped);
+        const tag=exercise.skipped?'Omitido':exercise.warmup?'Calentamiento':exercise.labels.length>1?'Superserie':'';
+        status.textContent=tag;
+        status.hidden=!tag;
+        names.replaceChildren();
+        for(const name of exercise.labels.length?exercise.labels:['Ejercicio sin nombre']){
+          element(names,'strong',name);
+        }
+        metrics.replaceChildren();
+        if(!exercise.skipped){
+          const reps=/^\d+(?:\s*[-–]\s*\d+)?$/.test(exercise.reps)?exercise.reps+' reps':exercise.reps;
+          for(const text of [exercise.sets&&exercise.sets+' series',reps,exercise.rir&&'RIR '+exercise.rir,exercise.tempo&&'Tempo '+exercise.tempo,exercise.rest&&'Descanso '+exercise.rest].filter(Boolean)){
+            element(metrics,'span',text,'m');
+          }
+        }
+        metrics.hidden=!metrics.children.length;
+      }
+      function updateBadges(){
+        let count=0;
+        for(const [index,card] of [...exercises.querySelectorAll('.exercise')].entries()){
+          const item=session[index];
+          card.querySelector('.n').textContent=item.warmup||item.skipped?'•':++count;
+        }
+      }
+      badge.textContent=exercise.warmup||exercise.skipped?'•':++effectiveCount;
+      updateCard();
       const cells = element(area, 'div', undefined, 'grid');
       const labels = field(cells, 'Nombre del ejercicio', 'input', 'wide');
       labels.value = exercise.labels.join(' || ');
@@ -3054,6 +3175,7 @@ function renderEditor(editor, selector) {
         exercise.labels = labels.value.split('||').map(value => value.trim()).filter(Boolean);
         insertAt.options[index].textContent = 'Antes de ' + (index + 1) + '. ' +
           (exercise.labels.join(' + ') || 'Ejercicio ' + (index + 1));
+        updateCard();
       });
       const position = field(cells, 'Posición', 'select');
       position.className = 'exercise-position';
@@ -3066,7 +3188,7 @@ function renderEditor(editor, selector) {
         session.splice(index, 1);
         session.splice(target, 0, exercise);
         drawSession();
-        exercises.querySelectorAll('.exercise-position')[target].focus();
+        openExercise(target).querySelector('.exercise-position').focus();
       });
       const kind = field(cells, 'Tipo', 'select');
       option(kind, 'normal', 'Serie efectiva');
@@ -3076,18 +3198,20 @@ function renderEditor(editor, selector) {
       kind.addEventListener('change', () => {
         exercise.skipped = kind.value === 'skip';
         exercise.warmup = kind.value === 'warmup';
+        updateCard();
+        updateBadges();
       });
       const series = field(cells, 'Series', 'select');
       option(series, '', 'Sin series');
       for (let count = 1; count <= 30; count++) option(series, count, count);
       series.value = exercise.sets;
-      series.addEventListener('change', () => { exercise.sets = series.value; });
+      series.addEventListener('change', () => { exercise.sets = series.value; updateCard(); });
       for (const [key, label] of [['reps', 'Repeticiones'], ['rir', 'RIR'], ['tempo', 'Tempo'], ['rest', 'Descanso'], ['note', 'Indicaciones']]) {
         const input = field(cells, label, key === 'note' ? 'textarea' : 'input', key === 'note' ? 'wide' : undefined);
         if (key === 'rest') input.placeholder = 'Ej. 90 seg';
         input.value = exercise[key];
         input.maxLength = key === 'note' ? 600 : 80;
-        input.addEventListener('input', () => { exercise[key] = input.value; });
+        input.addEventListener('input', () => { exercise[key] = input.value; updateCard(); });
       }
       button(area, 'Quitar ejercicio', () => {
         if (!window.confirm('¿Quitar este ejercicio del borrador?')) return;
@@ -3096,9 +3220,6 @@ function renderEditor(editor, selector) {
       });
     });
   }
-  weeks.addEventListener('change', () => { draft.week = Number(weeks.value); draft.day = 0; drawSession(); });
-  days.addEventListener('change', () => { draft.day = Number(days.value); drawSession(); });
-  updateWeeks();
   drawSession();
 }
 
