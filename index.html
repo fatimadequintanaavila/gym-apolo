@@ -1538,7 +1538,8 @@ function onlineStore(config) {
     namespace: url.hostname,
     async requestPasswordReset(email, challenge) {
       try {
-        await request('/auth/v1/recover',{method:'POST',body:{
+        const returnUrl=new URL(window.location.pathname,window.location.origin).href;
+        await request('/auth/v1/recover?'+new URLSearchParams({redirect_to:returnUrl}),{method:'POST',body:{
           email,code_challenge:challenge,code_challenge_method:'s256'
         }});
       } catch(error) {
@@ -2382,6 +2383,9 @@ let invitation=config.demo?null:readInvitation(window.location.hash);
 const recoveryStorage='gym-apolo:recovery-verifier';
 const recoveryParams=new URLSearchParams(window.location.search);
 let recoveryCode=config.demo?null:recoveryParams.get('code');
+const recoveryFragment=new URLSearchParams(window.location.hash.slice(1));
+const invalidRecoveryLink=!config.demo&&(recoveryParams.get('error_code')==='otp_expired'||
+  recoveryFragment.get('error_code')==='otp_expired');
 let recoverySession=null;
 function clearRecoveryCode(){
   if(!recoveryCode)return;
@@ -3121,12 +3125,19 @@ document.addEventListener('visibilitychange', () => {
 try {
   store = config.demo ? demoStore(template, localStorage) : onlineStore(config);
   if(invitation)window.history.replaceState(null,'',window.location.pathname+window.location.search);
-  if(recoveryCode){
+  if(recoveryCode||invalidRecoveryLink){
     recoveryParams.delete('code');
+    if(invalidRecoveryLink)for(const key of ['error','error_code','error_description'])recoveryParams.delete(key);
     const query=recoveryParams.toString();
-    window.history.replaceState(null,'',window.location.pathname+(query?'?'+query:'')+window.location.hash);
+    const fragment=invalidRecoveryLink&&recoveryFragment.has('error_code')?'':window.location.hash;
+    window.history.replaceState(null,'',window.location.pathname+(query?'?'+query:'')+fragment);
   }
-  startScreen();
+  if(invalidRecoveryLink){
+    recoveryRequestScreen();
+    message('El enlace ha caducado o ya se utilizó. Solicita uno nuevo y abre el correo más reciente.',true);
+  }else{
+    startScreen();
+  }
 } catch (error) {
   message(error.message, true);
 }
