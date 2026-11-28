@@ -40,7 +40,7 @@ main{padding:.9rem 0 8rem}
 .ex.done{border-color:color-mix(in srgb,var(--ok) 60%,var(--line))}
 #historyDialog form,#trackingDialog form,#seriesVideoDialog form{display:flex;justify-content:flex-end;margin-top:.9rem}
 .history-picker{display:grid;gap:.35rem;margin:.6rem 0 .9rem;font-size:.9rem}
-.history-picker select{width:100%;min-height:2.75rem;padding:.35rem .6rem;font:inherit;color:var(--ink);background:var(--card2);border:1px solid var(--line);border-radius:.6rem}
+.history-picker select,#moveWorkoutDate{width:100%;min-height:2.75rem;padding:.35rem .6rem;font:inherit;color:var(--ink);background:var(--card2);border:1px solid var(--line);border-radius:.6rem}
 .resume-card{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.65rem;padding:.75rem .85rem;margin:0 0 .7rem;border:1px solid var(--line);border-radius:.85rem;background:var(--card)}
 .resume-card strong,.resume-card span{display:block}
 .resume-card span{margin-top:.2rem;color:var(--mut);font-size:.84rem}
@@ -56,6 +56,10 @@ main{padding:.9rem 0 8rem}
 .calendar-list{display:grid;gap:.4rem}
 .calendar-entry{display:grid;grid-template-columns:3rem minmax(0,1fr);align-items:center;text-align:left;gap:.6rem;width:100%;padding:.5rem;color:var(--ink);background:var(--card2);border:1px solid var(--line);border-radius:.65rem;min-height:44px}
 .calendar-entry[aria-current=true]{border-color:var(--bk)}
+.calendar-session{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.4rem;align-items:center}
+.calendar-move{font-size:.8rem;padding:0 .55rem}
+#moveWorkoutStatus{color:var(--bad);font-size:.88rem}
+@media(max-width:360px){.calendar-session{grid-template-columns:minmax(0,1fr)}.calendar-move{justify-self:end}}
 .calendar-entry time{color:var(--bk);font-weight:750;font-size:.82rem;text-align:center}
 .calendar-entry strong,.calendar-entry small{display:block;overflow-wrap:anywhere}
 .calendar-entry small,.calendar-empty{color:var(--mut)}
@@ -330,6 +334,20 @@ input[type=text]{width:100%;min-height:2.8rem;border:1px solid #46514a;backgroun
   </div>
   <form method="dialog"><button class="ibtn" type="submit">Cerrar</button></form>
 </dialog>
+<dialog id="moveWorkoutDialog" aria-labelledby="moveWorkoutTitle">
+  <h2 id="moveWorkoutTitle">Mover entreno</h2>
+  <p id="moveWorkoutSession"></p>
+  <form id="moveWorkoutForm">
+    <label class="history-picker">Nueva fecha
+      <input type="date" id="moveWorkoutDate" min="1000-01-01" max="9999-12-31" required>
+    </label>
+    <p id="moveWorkoutStatus" role="status" hidden></p>
+    <div class="summary-actions">
+      <button class="ibtn" id="cancelWorkoutMove" type="button">Cancelar</button>
+      <button class="ibtn pri" type="submit">Guardar fecha</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="timerDialog" aria-labelledby="timerTitle">
   <h2 id="timerTitle">Temporizador de descanso</h2>
   <div class="timer-presets">
@@ -456,6 +474,16 @@ const durationKey=(w,d,weeks=W())=>finishKey(w,d,weeks)+':duracion';
 const clockKey=(w,d)=>'cronometro:'+sessionCoordinate(w,d);
 const targetFor=(w,d,weeks=W())=>weeks[w].dayDurations?.[d]??null;
 const dateFor=(w,d,weeks=W())=>weeks[w].dayDates?.[d]??null;
+const movedDateKey=(w,d,weeks=W())=>finishKey(w,d,weeks)+':fecha-socio';
+function movedDateFor(w,d,weeks=W(),read=rd){
+  const assigned=dateFor(w,d,weeks);
+  if(!assigned)return null;
+  const [original,moved]=(read(movedDateKey(w,d,weeks))||'').split('/');
+  return original===assigned&&moved!==assigned&&validDayDate(moved)?moved:null;
+}
+function scheduledDateFor(w,d,weeks=W(),read=rd){
+  return movedDateFor(w,d,weeks,read)||dateFor(w,d,weeks);
+}
 const calendarDateFormat=new Intl.DateTimeFormat('es-ES',{dateStyle:'medium',timeZone:'UTC'});
 const calendarDayFormat=new Intl.DateTimeFormat('es-ES',{weekday:'short',day:'numeric',timeZone:'UTC'});
 const completionDateFormat=new Intl.DateTimeFormat('es-ES',{dateStyle:'medium'});
@@ -930,10 +958,11 @@ function openTracking(profileName,routines,archiveOnly=false,unavailable=false,v
       const recorded=durationRecord(week,day,weeks,read);
       const duration=durationText(recorded?recorded.target:targetFor(week,day,weeks),recorded?.seconds);
       const date=dateFor(week,day,weeks);
-      return [{title,finished,state,exercises,duration,date,week,day:dayId(week,day,weeks),cycleId,comment:read(commentKey(week,day,weeks)),rows:sessionRows(week,day,true,weeks,read)}];
+      const movedTo=movedDateFor(week,day,weeks,read);
+      return [{title,finished,state,exercises,duration,date,movedTo,week,day:dayId(week,day,weeks),cycleId,comment:read(commentKey(week,day,weeks)),rows:sessionRows(week,day,true,weeks,read)}];
     }));
     let lastWithRecords=0;
-    sessions.forEach((items,index)=>{if(items.some(item=>item.state||item.comment||item.rows.length))lastWithRecords=index});
+    sessions.forEach((items,index)=>{if(items.some(item=>item.state||item.comment||item.rows.length||item.movedTo))lastWithRecords=index});
     sessions.forEach((_,week)=>{el(picker,'option','','Semana '+(week+1)).value=String(week)});
     picker.value=String(lastWithRecords);
     draw();
@@ -953,8 +982,12 @@ function openTracking(profileName,routines,archiveOnly=false,unavailable=false,v
       if(archiveOnly&&index===0)details.open=true;
       const heading=el(details,'summary');
       el(heading,'strong','',item.title);
-      el(heading,'span','',item.finished?'Terminada':item.state==='omitida'?'Omitida':item.rows.length||item.comment?'En curso':'Pendiente');
-      const dates=[item.date?'Fecha prevista '+dateLabel(item.date):'',item.finished?'Realizado el '+completionDateFormat.format(new Date(item.finished)):''].filter(Boolean);
+      el(heading,'span','',item.finished?'Terminada':item.state==='omitida'?'Omitida':item.rows.length||item.comment?'En curso':item.movedTo?'Movida':'Pendiente');
+      const dates=[
+        item.date?'Fecha prevista '+dateLabel(item.date):'',
+        item.movedTo?'Movido por el socio al '+dateLabel(item.movedTo):'',
+        item.finished?'Realizado el '+completionDateFormat.format(new Date(item.finished)):''
+      ].filter(Boolean);
       if(dates.length)el(details,'p','',dates.join(' · '));
       if(item.duration)el(details,'p','',item.duration);
       if(archiveOnly)archiveExercises(details,item.exercises);
@@ -1026,7 +1059,7 @@ function nextSession(lookForRecordedProgress=false){
       const location={week:w,day:d,inProgress:false};
       if(saved===sessionCoordinate(w,d))return {...location,inProgress:true};
       pending??=location;
-      const date=dateFor(w,d);
+      const date=scheduledDateFor(w,d);
       if(date&&date>=today&&(!upcoming||date<upcoming.date))upcoming={...location,date};
       if(lookForRecordedProgress&&!recorded&&(sessionRows(w,d,true).length||rd(commentKey(w,d))))recorded={...location,inProgress:true};
     }
@@ -1036,7 +1069,7 @@ function nextSession(lookForRecordedProgress=false){
 function renderResume(){
   const next=nextSession();
   $('#resumeButton').hidden=!next;
-  const date=next&&dateFor(next.week,next.day);
+  const date=next&&scheduledDateFor(next.week,next.day);
   $('#resumeTitle').textContent=next?(next.inProgress?'Entreno en curso':date===calendarToday()?'Entreno de hoy':'Próximo entreno'):'Sin sesiones pendientes';
   $('#resumeTarget').textContent=next?[date&&dateLabel(date),'Semana '+(next.week+1),namesFor(next.week)[next.day]].filter(Boolean).join(' · '):'Puedes revisar cualquier sesión de tu rutina.';
 }
@@ -1046,8 +1079,9 @@ function renderWorkoutCalendar(){
   const todayWeek=calendarMonday(calendarToday());
   const dates=new Map([[todayWeek,[]]]);
   for(const [w,plan] of W().entries()){
-    plan.dayDates?.forEach((date,d)=>{
-      if(!date||!plannedSession(plan,d))return;
+    plan.dayDates?.forEach((assigned,d)=>{
+      if(!assigned||!plannedSession(plan,d))return;
+      const date=scheduledDateFor(w,d);
       const monday=calendarMonday(date);
       if(!dates.has(monday))dates.set(monday,[]);
       dates.get(monday).push({date,w,d});
@@ -1076,23 +1110,66 @@ function renderWorkoutCalendar(){
   sessions.sort((a,b)=>a.date.localeCompare(b.date));
   if(!sessions.length)el(list,'p','calendar-empty','No tienes sesiones con fecha esta semana.');
   for(const {date,w,d} of sessions){
-    const button=el(list,'button','calendar-entry');
+    const row=el(list,'div','calendar-session');
+    row.dataset.theme=blockOf(w).theme;
+    const button=el(row,'button','calendar-entry');
     button.type='button';
-    button.dataset.theme=blockOf(w).theme;
     if(w===week&&d===day)button.setAttribute('aria-current','true');
     el(button,'time','',calendarDayFormat.format(new Date(date+'T00:00:00Z'))).dateTime=date;
     const text=el(button,'span');
     el(text,'strong','',namesFor(w)[d]);
     const state=sessionState(w,d);
-    const meta=['Semana '+(w+1),state==='terminada'?'Hecha':state==='omitida'?'Omitida':''].filter(Boolean);
+    const meta=['Semana '+(w+1),state==='terminada'?'Hecha':state==='omitida'?'Omitida':movedDateFor(w,d)?'Reprogramada':''].filter(Boolean);
     el(text,'small','',meta.join(' · '));
     button.onclick=()=>{
       go(w,d,false);
       $('#hero').scrollIntoView({behavior:'smooth',block:'start'});
       $('#hero h1').focus({preventScroll:true});
     };
+    if(!state){
+      const move=el(row,'button','ibtn calendar-move','Mover entreno');
+      move.type='button';
+      move.setAttribute('aria-label','Mover entreno '+namesFor(w)[d]+' del '+dateLabel(date));
+      move.onclick=()=>openWorkoutMove(w,d);
+    }
   }
 }
+const moveWorkoutDialog=$('#moveWorkoutDialog'), moveWorkoutDate=$('#moveWorkoutDate');
+const moveWorkoutStatus=$('#moveWorkoutStatus');
+let workoutMove=null;
+function showWorkoutMoveError(message){
+  moveWorkoutStatus.hidden=!message;
+  moveWorkoutStatus.textContent=message;
+}
+function openWorkoutMove(w,d){
+  const assigned=dateFor(w,d);
+  if(!PFX||!assigned||!sessionScheduled(w,d)||sessionState(w,d))return;
+  const current=scheduledDateFor(w,d);
+  workoutMove={w,d,assigned,current,key:movedDateKey(w,d)};
+  $('#moveWorkoutSession').textContent=namesFor(w)[d]+' · '+dateLabel(current);
+  moveWorkoutDate.value=current;
+  showWorkoutMoveError('');
+  moveWorkoutDialog.showModal();
+}
+$('#cancelWorkoutMove').onclick=()=>moveWorkoutDialog.close();
+moveWorkoutDialog.addEventListener('close',()=>{workoutMove=null;});
+$('#moveWorkoutForm').onsubmit=event=>{
+  event.preventDefault();
+  if(!workoutMove||!PFX)return;
+  const {w,d,assigned,current,key}=workoutMove;
+  const date=moveWorkoutDate.value;
+  if(!validDayDate(date))return showWorkoutMoveError('Selecciona una fecha válida.');
+  if(date===current)return showWorkoutMoveError('Elige una fecha distinta a la actual.');
+  if(!W()[w]?.days[d]||key!==movedDateKey(w,d)||assigned!==dateFor(w,d)||current!==scheduledDateFor(w,d)||sessionState(w,d)){
+    return showWorkoutMoveError('La sesión ha cambiado. Cierra esta ventana y vuelve a intentarlo.');
+  }
+  if(!sv(key,date===assigned?'':assigned+'/'+date))return showWorkoutMoveError('No se pudo guardar la nueva fecha.');
+  shownCalendarWeek=calendarMonday(date);
+  moveWorkoutDialog.close();
+  render();
+  $('#calendarRange').focus({preventScroll:true});
+  toast('Entreno movido al '+dateLabel(date));
+};
 function continueSession(){
   const next=nextSession();
   if(!next)return;
@@ -1235,8 +1312,8 @@ function render(){
   renderResume();
   renderWorkoutCalendar();
   renderSessionAction();
-  const plannedDate=dateFor(week,day);
-  const title=[b.name,'Semana '+(week+1),plannedDate&&dateLabel(plannedDate)].filter(Boolean).join(' · ');
+  const scheduledDate=scheduledDateFor(week,day);
+  const title=[b.name,'Semana '+(week+1),scheduledDate&&dateLabel(scheduledDate)].filter(Boolean).join(' · ');
   const intensity=s.percentage===null?'':'<p>Intensidad de la semana: '+esc(s.percentage)+'%</p>';
   $('#hero').innerHTML='<div class="k">'+esc(title)+'</div><h1 tabindex="-1">'+esc(namesFor(week)[day])+'</h1>'+intensity+'<div class="bar"><i></i></div><div class="pct"></div>';
   box.replaceChildren();let idx=0;let previousSection='';
@@ -1480,6 +1557,7 @@ window.KukisWorkout={
   },
   close(){
     shownCalendarWeek=null;
+    workoutMove=null;
     clearInterval(sessionClockTick);
     stopTimer();
     if(videoDialog.open)videoDialog.close();
