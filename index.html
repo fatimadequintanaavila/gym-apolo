@@ -1536,6 +1536,37 @@ function onlineStore(config) {
 
   return {
     namespace: url.hostname,
+    async requestPasswordReset(email, challenge) {
+      try {
+        await request('/auth/v1/recover',{method:'POST',body:{
+          email,code_challenge:challenge,code_challenge_method:'s256'
+        }});
+      } catch(error) {
+        if(error.status===429)throw new Error('Espera unos minutos antes de solicitar otro enlace.');
+        throw new Error('No se pudo enviar el enlace. Comprueba el correo o vuelve a intentarlo.');
+      }
+    },
+    async exchangeRecovery(code, verifier) {
+      try {
+        const result=await request('/auth/v1/token?grant_type=pkce',{method:'POST',body:{
+          auth_code:code,code_verifier:verifier
+        }});
+        if(result?.access_token)return result.access_token;
+      } catch(error) {
+        if(!error.status||error.status>=500)throw error;
+      }
+      throw new Error('El enlace ha caducado o ya se utilizó. Pide uno nuevo.');
+    },
+    async updateRecoveryPassword(bearer, password) {
+      try {
+        await request('/auth/v1/user',{method:'PUT',bearer,body:{password}});
+      } catch(error) {
+        if(error.status===401||error.status===403)throw new Error('La sesión de recuperación ha caducado. Pide un enlace nuevo.');
+        if(error.status===400||error.status===422)throw new Error('Elige una contraseña segura y distinta de la anterior.');
+        throw error;
+      }
+      try {await request('/auth/v1/logout?scope=local',{method:'POST',bearer});}catch{}
+    },
     async signIn(email, password) {
       session=null;
       signedInProfile=null;
@@ -2348,6 +2379,14 @@ const reload = document.getElementById('reloadPlan');
 let store, profile, editing, workoutRevision, memberSync;
 let ownPhoto=null, photoGeneration=0, savingPhoto=false;
 let invitation=config.demo?null:readInvitation(window.location.hash);
+const recoveryStorage='gym-apolo:recovery-verifier';
+const recoveryParams=new URLSearchParams(window.location.search);
+let recoveryCode=config.demo?null:recoveryParams.get('code');
+let recoverySession=null;
+function clearRecoveryCode(){
+  if(!recoveryCode)return;
+  recoveryCode=null;
+}
 const photoDialog=document.getElementById('profilePhotoDialog');
 const photoFile=document.getElementById('profilePhotoFile');
 const photoStatus=document.getElementById('profilePhotoStatus');
@@ -2518,7 +2557,76 @@ function invitationScreen() {
   });
 }
 
+function recoveryRequestScreen(initialEmail=''){
+  screen('Recuperar contraseña');
+  const form=element(content,'form');
+  const email=field(form,'Correo electrónico','input');
+  email.type='email';email.autocomplete='email';email.required=true;email.value=initialEmail;
+  const buttons=element(form,'div',undefined,'toolbar');
+  const submit=button(buttons,'Enviar enlace',null,true);
+  submit.type='submit';
+  const back=button(buttons,'Volver al acceso',startScreen);
+  form.addEventListener('submit',event=>{
+    event.preventDefault();
+    run(submit,async()=>{
+      back.disabled=true;
+      try {
+        const verifier=Array.from(crypto.getRandomValues(new Uint8Array(32)),byte=>byte.toString(16).padStart(2,'0')).join('');
+        const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier));
+        const challenge=btoa(String.fromCharCode(...new Uint8Array(digest))).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
+        localStorage.setItem(recoveryStorage,verifier);
+        await store.requestPasswordReset(email.value.trim(),challenge);
+        message('Si el correo está registrado, recibirás un enlace. Ábrelo en el mismo navegador desde el que lo has pedido.');
+      } finally {
+        back.disabled=false;
+      }
+    });
+  });
+}
+
+function recoveryPasswordScreen(){
+  screen('Elige una contraseña nueva');
+  const form=element(content,'form');
+  const password=field(form,'Contraseña nueva','input');
+  const again=field(form,'Repite la contraseña','input');
+  for(const input of [password,again]){
+    input.type='password';input.autocomplete='new-password';input.required=true;input.minLength=8;
+  }
+  const buttons=element(form,'div',undefined,'toolbar');
+  const submit=button(buttons,'Guardar contraseña',null,true);
+  submit.type='submit';
+  const back=button(buttons,'Pedir otro enlace',()=>{
+    recoverySession=null;
+    clearRecoveryCode();
+    recoveryRequestScreen();
+  });
+  form.addEventListener('submit',event=>{
+    event.preventDefault();
+    run(submit,async()=>{
+      if(password.value!==again.value)throw new Error('Las dos contraseñas deben coincidir.');
+      back.disabled=true;
+      try {
+        if(!recoverySession){
+          const verifier=localStorage.getItem(recoveryStorage);
+          if(!verifier)throw new Error('Abre el enlace en el navegador donde lo pediste o solicita uno nuevo.');
+          recoverySession=await store.exchangeRecovery(recoveryCode,verifier);
+          clearRecoveryCode();
+          if(localStorage.getItem(recoveryStorage)===verifier)localStorage.removeItem(recoveryStorage);
+        }
+        await store.updateRecoveryPassword(recoverySession,password.value);
+        recoverySession=null;
+        password.value=again.value='';
+        startScreen();
+        message('Contraseña guardada. Ya puedes entrar con tu correo y la nueva contraseña.');
+      } finally {
+        back.disabled=false;
+      }
+    });
+  });
+}
+
 function startScreen() {
+  if(recoveryCode){recoveryPasswordScreen();return;}
   if(invitation){invitationScreen();return;}
   screen(config.demo ? 'Modo de prueba' : 'Iniciar sesión');
   if (config.demo) {
@@ -2548,6 +2656,7 @@ function startScreen() {
   password.required = true;
   const submit = button(form, 'Entrar', null, true);
   submit.type = 'submit';
+  button(form,'He olvidado mi contraseña',()=>recoveryRequestScreen(email.value.trim()));
   form.addEventListener('submit', event => {
     event.preventDefault();
     run(submit, async () => {
@@ -3012,6 +3121,11 @@ document.addEventListener('visibilitychange', () => {
 try {
   store = config.demo ? demoStore(template, localStorage) : onlineStore(config);
   if(invitation)window.history.replaceState(null,'',window.location.pathname+window.location.search);
+  if(recoveryCode){
+    recoveryParams.delete('code');
+    const query=recoveryParams.toString();
+    window.history.replaceState(null,'',window.location.pathname+(query?'?'+query:'')+window.location.hash);
+  }
   startScreen();
 } catch (error) {
   message(error.message, true);
