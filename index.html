@@ -228,6 +228,15 @@ input[type=text]{width:100%;min-height:2.8rem;border:1px solid #46514a;backgroun
 .coach-day .exercise .grid{padding-top:.65rem;border-top:1px solid var(--line)}
 .coach-day .exercise-section{margin-top:1.15rem}
 .portal .muted { color: #a6ad9e; }
+.coach-members-search{margin:.65rem 0}
+.coach-members-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr));gap:.6rem;margin:.65rem 0}
+.coach-members-grid .coach-member{display:grid;grid-template-columns:2.8rem minmax(0,1fr);gap:.65rem;align-items:start;min-width:0;text-align:left;padding:.75rem;min-height:5.75rem}
+.coach-member[aria-current=true]{border-color:var(--acc);background:color-mix(in srgb,var(--acc) 10%,var(--card))}
+.coach-member .profile-avatar{width:2.65rem;height:2.65rem}
+.coach-member .coach-member-info{display:grid;gap:.2rem;min-width:0;overflow-wrap:anywhere}
+.coach-member .coach-member-name{font-size:1rem}
+.coach-member small{font-size:.79rem;color:var(--mut)}
+.coach-member progress{width:100%;height:.45rem;margin-top:.18rem;accent-color:var(--acc)}
 .template-library>summary{color:var(--ink);font-weight:750;font-size:1.06rem}
 .library-tabs{margin:.15rem 0 .65rem}
 .library-tabs button[aria-pressed=true]{border-color:var(--acc);color:var(--acc)}
@@ -3210,7 +3219,7 @@ function coachAgenda(container){
   return (data,errors)=>{routines=data;failed=errors;draw();};
 }
 
-function coachReview(container,account,members,updateAgenda){
+function coachReview(container,account,members,updateAgenda,updateMemberCards){
   const panel=element(container,'section',undefined,'panel review-panel');
   const header=element(panel,'div',undefined,'toolbar');
   element(header,'h3','Por revisar');
@@ -3263,7 +3272,7 @@ function coachReview(container,account,members,updateAgenda){
         const archived=records&&!records.size?[]:await store.routineHistory(member.id);
         const prefix=programPrefix(store.namespace,member.id);
         const readLocal=key=>readRecord(prefix,key);
-        return {review:reviewItems(member,[...archived,plan].filter(Boolean),records,readLocal),
+        return {plan,review:reviewItems(member,[...archived,plan].filter(Boolean),records,readLocal),
           agenda:routineAgendaEntry(member,plan,records,readLocal)};
       }));
       if(profile!==account)return;
@@ -3277,9 +3286,11 @@ function coachReview(container,account,members,updateAgenda){
         item.done+' de '+item.total+' sesiones hechas.':'Fin previsto · '+dateLabel(item.end)}))]
       .sort((a,b)=>b.timestamp-a.timestamp);
     updateAgenda(routines,failed);
+    updateMemberCards(loaded.map((result,index)=>({member:roster[index],result})));
     draw();
   }
   run(refresh,load);
+  return ()=>run(refresh,load);
 }
 
 let coachTemplates=null,openCoachFolder=null;
@@ -3677,16 +3688,104 @@ function showTemplateLibrary(container,account,members){
   return saveDraft;
 }
 
+function coachMemberCards(container,account,members,openMember){
+  const search=field(container,'Buscar socio','input','coach-members-search');
+  search.type='search';
+  search.placeholder='Nombre del socio';
+  const status=element(container,'p',undefined,'muted');
+  status.setAttribute('role','status');
+  const grid=element(container,'div',undefined,'coach-members-grid');
+  const summaries=new Map(),photos=new Map(),currentCards=new Map();
+  let selected='',photoVersion=0;
+  const normalized=value=>value.trim().toLocaleLowerCase('es').normalize('NFD').replace(/\p{M}/gu,'');
+  function updateSummary(card,member){
+    const summary=summaries.get(member.id);
+    card.routine.textContent=!summary?'Cargando rutina…':summary.failed?'Rutina no disponible':summary.plan?(summary.plan.cycle_title||'Rutina actual'):'Sin rutina asignada';
+    const stats=summary?.agenda;
+    card.count.hidden=!stats;
+    card.bar.hidden=!stats;
+    if(stats){
+      card.count.textContent=stats.done+' de '+stats.total+' sesiones hechas';
+      card.bar.max=stats.total;
+      card.bar.value=stats.done;
+    }
+  }
+  function showPhoto(card,member,photo){
+    card.photo.replaceChildren();
+    avatar(card.photo,member.name,photo);
+  }
+  async function loadPhotos(queue,version){
+    for(let index=0;index<queue.length;index+=4){
+      if(profile!==account||version!==photoVersion)return;
+      await Promise.all(queue.slice(index,index+4).map(async member=>{
+        let pending=photos.get(member.id);
+        if(!pending){
+          pending=store.avatar(member.id).catch(()=>null);
+          photos.set(member.id,pending);
+        }
+        const photo=await pending;
+        const card=currentCards.get(member.id);
+        if(profile===account&&version===photoVersion&&card&&photo)showPhoto(card,member,photo);
+      }));
+    }
+  }
+  function draw(){
+    const version=++photoVersion;
+    const query=normalized(search.value);
+    const visible=members.filter(member=>!query||normalized(member.name).includes(query))
+      .sort((a,b)=>a.name.localeCompare(b.name,'es'));
+    currentCards.clear();
+    grid.replaceChildren();
+    status.textContent=visible.length?'':members.length?'No hay socios que coincidan con la búsqueda.':'Todavía no hay socios asignados.';
+    status.hidden=!!visible.length;
+    for(const member of visible){
+      const card=button(grid,'',()=>openMember(member));
+      card.classList.add('coach-member');
+      card.setAttribute('aria-label','Abrir ficha de '+member.name);
+      if(member.id===selected)card.setAttribute('aria-current','true');
+      const photo=element(card,'span');
+      const info=element(card,'span',undefined,'coach-member-info');
+      element(info,'strong',member.name,'coach-member-name');
+      const routine=element(info,'small');
+      const count=element(info,'small');
+      const bar=element(info,'progress');
+      bar.setAttribute('aria-label','Sesiones completadas de '+member.name);
+      const view={card,photo,routine,count,bar};
+      currentCards.set(member.id,view);
+      showPhoto(view,member,null);
+      updateSummary(view,member);
+    }
+    loadPhotos(visible,version);
+  }
+  search.addEventListener('input',draw);
+  draw();
+  return {
+    add(member){summaries.set(member.id,{plan:null});search.value='';draw();},
+    select(memberId){
+      selected=memberId;
+      for(const [id,{card}] of currentCards){
+        if(id===memberId)card.setAttribute('aria-current','true');
+        else card.removeAttribute('aria-current');
+      }
+    },
+    update(results){
+      for(const {member,result} of results){
+        summaries.set(member.id,result.status==='fulfilled'?result.value:{failed:true});
+        const card=currentCards.get(member.id);
+        if(card)updateSummary(card,member);
+      }
+    }
+  };
+}
+
 async function home() {
   if (profile.role === 'trainer') {
     screen('Panel de entrenadora');
-    element(content, 'p', 'Selecciona un socio para preparar o actualizar su rutina.');
-    const area = element(content, 'section', undefined, 'panel');
-    const selector = field(area, 'Socio', 'select');
-    option(selector, '', 'Selecciona un socio');
-    const selectedIdentity=element(area,'div',undefined,'profile-identity');
-    selectedIdentity.hidden=true;
-    const editor = element(content, 'div');
+    const area=element(content,'section',undefined,'panel');
+    element(area,'h3','Socios');
+    const selection={value:''};
+    const cardsArea=element(area,'div');
+    const editor=element(content,'div');
     const account=profile;
     const members = await store.members(account.id);
     if(profile!==account)return;
@@ -3694,31 +3793,30 @@ async function home() {
     content.insertBefore(review,area);
     const agenda=element(content,'div');
     content.insertBefore(agenda,area);
-    coachReview(review,account,members,coachAgenda(agenda));
+    const cards=coachMemberCards(cardsArea,account,members,openMember);
+    selection.refresh=coachReview(review,account,members,coachAgenda(agenda),cards.update);
     const library=element(content,'div');
     content.insertBefore(library,area);
     coachTemplates=showTemplateLibrary(library,account,members);
-    let selectionVersion=0;
-    async function previewMember(member){
-      const version=++selectionVersion;
-      selectedIdentity.replaceChildren();
-      selectedIdentity.hidden=!member;
-      if(!member)return;
-      avatar(selectedIdentity,member.name,null);
-      element(selectedIdentity,'strong',member.name);
-      const photo=await store.avatar(member.id).catch(()=>null);
-      if(profile!==account||selectionVersion!==version||!photo)return;
-      selectedIdentity.replaceChildren();
-      avatar(selectedIdentity,member.name,photo);
-      element(selectedIdentity,'strong',member.name);
+    content.insertBefore(area,review);
+    async function openMember(member){
+      if(selection.value===member.id&&editing?.member.id===member.id){
+        editor.querySelector('h3')?.scrollIntoView({block:'start'});
+        return;
+      }
+      selection.value=member.id;
+      cards.select(member.id);
+      editing=null;
+      editor.replaceChildren();
+      await openEditor(editor,member,selection);
+      if(profile!==account||selection.value!==member.id)return;
+      const title=editor.querySelector('h3');
+      if(title){
+        title.tabIndex=-1;
+        title.focus({preventScroll:true});
+        title.scrollIntoView({block:'start'});
+      }
     }
-    for (const member of members) option(selector, member.id, member.name);
-    if (!members.length) element(area, 'p', 'Todavía no hay socios asignados.');
-    button(area, 'Abrir ficha', async () => {
-      const member = members.find(item => item.id === selector.value);
-      if (!member) throw new Error('Selecciona un socio.');
-      await openEditor(editor, member, selector);
-    });
     if (config.demo) {
       const panel = element(area, 'details');
       element(panel, 'summary', 'Nuevo cliente');
@@ -3734,13 +3832,10 @@ async function home() {
         run(submit, async () => {
           const member = store.addClient(name.value);
           members.push(member);
-          option(selector, member.id, member.name);
-          selector.value = member.id;
-          previewMember(member);
+          cards.add(member);
           form.reset();
-          panel.open = false;
-          await openEditor(editor, member, selector);
-          editor.querySelector('h3')?.scrollIntoView({block: 'nearest'});
+          panel.open=false;
+          await openMember(member);
           message('Ficha creada para ' + member.name + '.');
         });
       });
@@ -3781,22 +3876,16 @@ async function home() {
           if(!member){
             member={id:invite.memberId,name:memberName,role:'member',client:true};
             members.push(member);
-            option(selector,member.id,member.name);
+            cards.add(member);
           }
-          selector.value=member.id;
-          previewMember(member);
           link.value=invite.url;
           result.hidden=false;
-          await openEditor(editor,member,selector);
+          await openMember(member);
           explanation.scrollIntoView({block:'nearest'});
           message('Invitación lista. Ya puedes asignarle una rutina a '+member.name+'.');
         });
       });
     }
-    selector.addEventListener('change', () => {
-      editing = null; editor.replaceChildren(); message();
-      previewMember(members.find(member=>member.id===selector.value));
-    });
     return;
   }
   if(!config.demo&&!memberSync){
@@ -3942,6 +4031,7 @@ function renderEditor(editor, selector) {
     newCycle.checked=false;
     publish.textContent = 'Guardar cambios';
     hint.textContent = 'Rutina asignada.';
+    selector.refresh?.();
     message(archiving?'Rutina nueva asignada. La anterior queda en el historial.':'Rutina guardada para '+draft.member.name+'.');
   }, true);
   publish.disabled = !draft.weeks.length;
