@@ -237,13 +237,22 @@ input[type=text]{width:100%;min-height:2.8rem;border:1px solid #46514a;backgroun
 .routine-folder-actions{display:flex;flex-wrap:wrap;gap:.4rem;margin-top:.45rem}
 .member-folder-list{margin:.65rem 0}
 .member-folder-list h3{margin:.65rem 0 .25rem}
-.template-library .template-folder,.template-library .template-card{padding:.2rem .45rem;border:1px solid var(--line);border-radius:.55rem;margin:.4rem 0}
-.template-library .template-card summary{color:var(--ink)}
+.template-library .template-toolbar{gap:.65rem;flex-wrap:wrap;margin:.65rem 0}
+.template-library .template-filters{margin:.65rem 0}
+.template-library .template-folders,.template-library .template-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:.6rem;margin:.65rem 0}
+.template-library .template-folder{display:grid;gap:.22rem;min-width:0;text-align:left;padding:.65rem .75rem;border-color:var(--line);overflow-wrap:anywhere}
+.template-library .template-folder[aria-pressed=true]{border-color:var(--acc);background:color-mix(in srgb,var(--acc) 12%,var(--card))}
+.template-library .template-folder small,.template-library .template-meta{color:var(--mut);font-size:.82rem}
+.template-library .template-card{display:flex;flex-direction:column;align-items:stretch;min-width:0;padding:.8rem;border:1px solid var(--line);border-radius:.7rem;background:var(--card)}
+.template-library .template-card h4{margin:0;overflow-wrap:anywhere}
+.template-library .template-card .toolbar{margin-top:auto;padding-top:.4rem;gap:.35rem}
+.template-library .template-card .toolbar button{padding:0 .65rem}
+.template-edit-actions{flex-wrap:wrap;margin-top:.65rem}
 .template-library label,.template-assignment label{margin-bottom:.45rem}
 .template-assignment{max-height:90dvh;overflow:auto}
 .template-recipients{max-height:35dvh;overflow:auto;margin:.6rem 0}
 .template-recipient{padding:.3rem .5rem;border-bottom:1px solid var(--line)}
-.template-library>div>details>button{margin:.45rem .45rem .45rem 0}
+.template-library .template-toolbar>details>button{margin:.45rem .45rem .45rem 0}
 .review-panel .toolbar{justify-content:space-between}
 .review-panel .review-item{padding:.85rem 0;border-top:1px solid var(--line)}
 .review-panel .review-item .toolbar{justify-content:flex-start}
@@ -3315,7 +3324,7 @@ function showTemplateLibrary(container,account,members){
   const memberList=element(membersView,'div',undefined,'member-folder-list');
   const reloadFolder=button(membersView,'Actualizar carpeta',null);
   reloadFolder.addEventListener('click',loadFolder);
-  let saved=null,pendingDraft=null,loading=false,folderRequest=0;
+  let saved=null,pendingDraft=null,loading=false,folderRequest=0,selectedFolder=null,templateQuery='';
   function refreshMembers(){
     const selected=memberPicker.value;
     memberPicker.replaceChildren();
@@ -3424,21 +3433,25 @@ function showTemplateLibrary(container,account,members){
   function draw(){
     body.replaceChildren();
     const {folders,templates}=saved.library;
-    const newFolder=element(body,'details');
+    const tools=element(body,'div',undefined,'template-toolbar');
+    const newFolder=element(tools,'details');
     element(newFolder,'summary','Nueva carpeta');
     const folderName=textField(newFolder,'Nombre de la carpeta','',80);
     button(newFolder,'Crear carpeta',()=>{
       const name=folderName.value.trim();
       if(!name)throw new Error('Escribe un nombre para la carpeta.');
       if(folders.some(folder=>folder.name.toLowerCase()===name.toLowerCase()))throw new Error('Ya hay una carpeta con ese nombre.');
-      return change(library=>library.folders.push({id:newUuid(),name}),'Carpeta creada.');
+      const id=newUuid();
+      selectedFolder=id;
+      templateQuery='';
+      return change(library=>library.folders.push({id,name}),'Carpeta creada.');
     });
-    const create=element(body,'details',undefined,'template-create');
+    const create=element(tools,'details',undefined,'template-create');
     create.open=!!pendingDraft;
     element(create,'summary',pendingDraft?'Guardar rutina como plantilla':'Importar plantilla desde Excel');
     const createGrid=element(create,'div',undefined,'grid');
     const name=textField(createGrid,'Nombre de la plantilla',pendingDraft?.name||'');
-    const folder=folderPicker(createGrid);
+    const folder=folderPicker(createGrid,selectedFolder??'');
     const file=field(createGrid,'Archivo Excel (.xlsx)','input');file.type='file';file.accept='.xlsx';
     const duration=field(createGrid,'Semanas si el Excel es lineal','input');duration.type='number';duration.min='1';duration.max='104';
     file.parentElement.hidden=duration.parentElement.hidden=!!pendingDraft;
@@ -3449,42 +3462,113 @@ function showTemplateLibrary(container,account,members){
       if(!source&&!file.files[0])throw new Error('Selecciona un archivo Excel.');
       const weeks=source?.weeks||importPlan(await readWorkbook(file.files[0]),'auto',duration.value);
       if(!validWeeks(weeks,template)||new Blob([JSON.stringify(weeks)]).size>2000000)throw new Error('Revisa el formato y el tamaño de la rutina.');
+      selectedFolder=folder.value;
+      templateQuery='';
       await change(library=>library.templates.push({id:newUuid(),name:title,folder:folder.value,weeks}),'Plantilla guardada.');
       if(profile!==account)return;
       pendingDraft=null;
       draw();
     },true);
     if(pendingDraft)button(create,'Cancelar',()=>{pendingDraft=null;draw();});
-    if(!folders.length&&!templates.length)element(body,'p','Todavía no tienes plantillas guardadas.','muted');
-    for(const group of [...folders,{id:'',name:'Sin carpeta'}]){
-      const entries=templates.filter(item=>item.folder===group.id);
-      if(!group.id&&!entries.length)continue;
-      const section=element(body,'details',undefined,'template-folder');
-      section.open=!!entries.length;
-      element(section,'summary',group.name+' · '+entries.length);
-      if(!entries.length)element(section,'p','Carpeta vacía.','muted');
-      for(const item of entries){
-        const card=element(section,'details',undefined,'template-card');
-        element(card,'summary',item.name+' · '+item.weeks.length+(item.weeks.length===1?' semana':' semanas'));
-        const fields=element(card,'div',undefined,'grid');
-        const name=textField(fields,'Nombre de la plantilla',item.name);
-        const folder=folderPicker(fields,item.folder);
+    const sortByName=(a,b)=>a.name.localeCompare(b.name,'es');
+    const groups=[{id:null,name:'Todas las plantillas'},...[...folders].sort(sortByName),{id:'',name:'Sin carpeta'}];
+    if(!groups.some(group=>group.id===selectedFolder))selectedFolder=null;
+    const grid=element(body,'div',undefined,'template-folders');
+    grid.setAttribute('role','group');
+    grid.setAttribute('aria-label','Carpetas de plantillas');
+    const views=groups.map(group=>{
+      const count=group.id===null?templates.length:templates.filter(item=>item.folder===group.id).length;
+      const tab=button(grid,group.name,()=>{selectedFolder=group.id;drawCards();});
+      tab.classList.add('template-folder');
+      element(tab,'small',count+(count===1?' plantilla':' plantillas'));
+      return {group,tab};
+    });
+    const filters=element(body,'div',undefined,'template-filters');
+    const search=field(filters,'Buscar plantilla','input');
+    search.type='search';
+    search.placeholder='Ej. Hipertrofia';
+    search.value=templateQuery;
+    const results=element(body,'p',undefined,'muted');
+    results.setAttribute('role','status');
+    const cards=element(body,'div',undefined,'template-grid');
+    search.addEventListener('input',()=>{templateQuery=search.value;drawCards();});
+    function drawCards(){
+      for(const {group,tab} of views)tab.setAttribute('aria-pressed',String(group.id===selectedFolder));
+      const group=groups.find(group=>group.id===selectedFolder);
+      const query=templateQuery.trim().toLocaleLowerCase('es').normalize('NFD').replace(/\p{M}/gu,'');
+      const matches=templates.filter(item=>(selectedFolder===null||item.folder===selectedFolder)&&
+        (!query||item.name.toLocaleLowerCase('es').normalize('NFD').replace(/\p{M}/gu,'').includes(query))).sort(sortByName);
+      results.textContent=matches.length?group.name+' · '+matches.length+(matches.length===1?' plantilla':' plantillas'):
+        query?'No hay plantillas que coincidan con la búsqueda.':selectedFolder===null?'Todavía no tienes plantillas guardadas.':'Esta carpeta está vacía.';
+      cards.replaceChildren();
+      for(const item of matches){
+        const card=element(cards,'article',undefined,'template-card');
+        element(card,'h4',item.name);
+        const folderLabel=folders.find(folder=>folder.id===item.folder)?.name||'Sin carpeta';
+        element(card,'p',[item.weeks.length+(item.weeks.length===1?' semana':' semanas'),selectedFolder===null?folderLabel:''].filter(Boolean).join(' · '),'template-meta');
         const actions=element(card,'div',undefined,'toolbar');
-        function itemDetails(){
-          const label=name.value.trim();
-          if(!label)throw new Error('Escribe un nombre para la plantilla.');
-          return {name:label,folder:folder.value};
-        }
-        button(actions,'Guardar nombre y carpeta',()=>change(library=>{
-          Object.assign(library.templates.find(entry=>entry.id===item.id),itemDetails());
-        },'Plantilla actualizada.'));
-        button(actions,'Duplicar',()=>change(library=>{
-          const edit=itemDetails();
-          library.templates.push({...structuredClone(item),...edit,id:newUuid(),name:(edit.name.slice(0,112)+' · copia')});
+        const edit=button(actions,'Editar',()=>openTemplateEdit(item,edit));
+        const duplicate=button(actions,'Duplicar',()=>change(library=>{
+          library.templates.push({...structuredClone(item),id:newUuid(),name:item.name.slice(0,112)+' · copia'});
         },'Plantilla duplicada.'));
-        button(actions,'Asignar a varios socios',()=>openBatch(item),true);
+        const assign=button(actions,'Asignar',()=>openBatch(item),true);
+        for(const [control,label] of [[edit,'Editar'],[duplicate,'Duplicar'],[assign,'Asignar']]){
+          control.setAttribute('aria-label',label+' '+item.name);
+        }
       }
     }
+    drawCards();
+  }
+  function openTemplateEdit(item,trigger){
+    const dialog=element(panel,'dialog');
+    const title=element(dialog,'h2','Editar plantilla');
+    title.id='templateEditTitle';
+    dialog.setAttribute('aria-labelledby',title.id);
+    const fields=element(dialog,'div',undefined,'grid');
+    const name=textField(fields,'Nombre de la plantilla',item.name);
+    const folder=folderPicker(fields,item.folder);
+    const replacement=element(dialog,'details');
+    element(replacement,'summary','Cambiar el entreno desde Excel');
+    const format=element(replacement,'div',undefined,'grid');
+    const file=field(format,'Nuevo Excel (.xlsx)','input');file.type='file';file.accept='.xlsx';
+    const duration=field(format,'Semanas si el Excel es lineal','input');duration.type='number';duration.min='1';duration.max='104';
+    const feedback=element(dialog,'p',undefined,'muted');
+    feedback.setAttribute('role','status');
+    const actions=element(dialog,'div',undefined,'toolbar template-edit-actions');
+    button(actions,'Cancelar',()=>dialog.close());
+    const save=button(actions,'Guardar cambios',null,true);
+    dialog.addEventListener('close',()=>{dialog.remove();if(trigger.isConnected)trigger.focus();},{once:true});
+    save.addEventListener('click',async()=>{
+      if(save.disabled)return;
+      feedback.textContent='';
+      save.disabled=true;
+      try{
+        const title=name.value.trim();
+        if(!title)throw new Error('Escribe un nombre para la plantilla.');
+        const source=file.files[0];
+        const weeks=source?importPlan(await readWorkbook(source),'auto',duration.value):item.weeks;
+        if(!validWeeks(weeks,template)||new Blob([JSON.stringify(weeks)]).size>2000000)throw new Error('Revisa el formato y el tamaño de la rutina.');
+        if(profile!==account||!dialog.open)return;
+        const destination=folder.value;
+        await change(library=>{
+          const target=library.templates.find(entry=>entry.id===item.id);
+          if(!target)throw new Error('Esta plantilla ya no está disponible.');
+          Object.assign(target,{name:title,folder:destination,weeks});
+        },'Plantilla actualizada.');
+        selectedFolder=destination;
+        templateQuery='';
+        dialog.close();
+        draw();
+        status.tabIndex=-1;
+        status.focus({preventScroll:true});
+      }catch(error){
+        if(dialog.open)feedback.textContent=error.message;
+      }finally{
+        save.disabled=false;
+      }
+    });
+    dialog.showModal();
+    name.focus();
   }
   function openBatch(item){
     const dialog=element(panel,'dialog',undefined,'template-assignment');
