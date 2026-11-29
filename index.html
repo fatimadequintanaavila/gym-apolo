@@ -63,7 +63,8 @@ main{padding:.9rem 0 8rem}
 @media(max-width:530px){.calendar-session.calendar-do-today{grid-template-columns:minmax(0,1fr)}}
 #moveWorkoutStatus{color:var(--bad);font-size:.88rem}
 @media(max-width:360px){.calendar-session{grid-template-columns:minmax(0,1fr)}.calendar-move{justify-self:end}}
-.calendar-entry time{color:var(--bk);font-weight:750;font-size:.82rem;text-align:center}
+.calendar-entry time,.calendar-entry .calendar-undated{color:var(--bk);font-weight:750;font-size:.82rem;text-align:center}
+.workout-calendar .calendar-selection{color:var(--bk);font-size:.85rem;font-weight:700;margin:.15rem 0 .5rem}
 .calendar-entry strong,.calendar-entry small{display:block;overflow-wrap:anywhere}
 .calendar-entry small,.calendar-empty{color:var(--mut)}
 .coach-day .hero .session-date{margin:.75rem 0;max-width:20rem}
@@ -377,6 +378,7 @@ input[type=text]{width:100%;min-height:2.8rem;border:1px solid #46514a;backgroun
   </section>
   <details class="workout-calendar" id="workoutCalendar" open hidden>
     <summary>Calendario de entrenos</summary>
+    <p class="calendar-selection" id="calendarSelection"></p>
     <div class="calendar-controls">
       <button class="ibtn" id="calendarPrev" type="button" aria-label="Semana anterior con sesiones">‹</button>
       <strong class="calendar-range" id="calendarRange" tabindex="-1" aria-live="polite"></strong>
@@ -1338,62 +1340,67 @@ function renderResume(){
 let shownCalendarWeek=null;
 function renderWorkoutCalendar(){
   const calendar=$('#workoutCalendar'), list=$('#calendarList');
-  const todayWeek=calendarMonday(calendarToday());
-  const dates=new Map();
+  const dates=new Map(),selectedSessions=[];
   for(const [w,plan] of W().entries()){
-    plan.dayDates?.forEach((assigned,d)=>{
-      if(!assigned||!plannedSession(plan,d))return;
-      const date=scheduledDateFor(w,d);
+    for(const d of plan.days.keys()){
+      if(!plannedSession(plan,d))continue;
+      const date=scheduledDateFor(w,d),session={date,w,d};
+      if(w===week)selectedSessions.push(session);
+      if(!date)continue;
       const monday=calendarMonday(date);
       if(!dates.has(monday))dates.set(monday,[]);
-      dates.get(monday).push({date,w,d});
-    });
+      dates.get(monday).push(session);
+    }
   }
   list.replaceChildren();
   calendar.hidden=false;
-  const hasDates=dates.size>0;
-  $('#calendarRange').parentElement.hidden=!hasDates;
-  if(!hasDates){
-    el(list,'p','calendar-empty','Tu entrenadora aún no ha puesto fecha a las sesiones.');
-    return;
+  const selection=$('#calendarSelection');
+  const selectedDate=selectedSessions.find(session=>session.d===day)?.date;
+  const firstDate=selectedSessions.map(session=>session.date).filter(Boolean).sort()[0];
+  const selectedMonday=selectedDate||firstDate?calendarMonday(selectedDate||firstDate):null;
+  const calendarWeek=dates.has(shownCalendarWeek)?shownCalendarWeek:selectedMonday;
+  const showsSelection=!calendarWeek||calendarWeek===selectedMonday;
+  selection.hidden=!showsSelection;
+  selection.textContent=[blockOf(week).name,'Semana '+(week+1),'Día '+dayNumber(week,day)].filter(Boolean).join(' · ');
+  $('#calendarRange').parentElement.hidden=!calendarWeek;
+  let sessions;
+  if(calendarWeek){
+    const ordered=[...dates.keys()].sort();
+    const current=ordered.indexOf(calendarWeek);
+    const monday=new Date(calendarWeek+'T00:00:00Z');
+    const sunday=new Date(monday);
+    sunday.setUTCDate(sunday.getUTCDate()+6);
+    $('#calendarRange').textContent='Del '+calendarDateFormat.format(monday)+' al '+calendarDateFormat.format(sunday);
+    for(const [id,offset] of [['#calendarPrev',-1],['#calendarNext',1]]){
+      const button=$(id);
+      button.disabled=!ordered[current+offset];
+      button.onclick=()=>{
+        shownCalendarWeek=ordered[current+offset];
+        renderWorkoutCalendar();
+        if(button.disabled)$('#calendarRange').focus();
+      };
+    }
+    sessions=[...dates.get(calendarWeek)].sort((a,b)=>a.date.localeCompare(b.date));
+    if(showsSelection)sessions.push(...selectedSessions.filter(session=>!session.date));
+  }else{
+    el(list,'p','calendar-empty',selectedSessions.length?'Esta semana aún no tiene fechas asignadas.':'Esta semana no tiene sesiones previstas.');
+    sessions=selectedSessions;
   }
-  const ordered=[...dates.keys()].sort();
-  if(!dates.has(shownCalendarWeek)){
-    const selectedDate=scheduledDateFor(week,day);
-    shownCalendarWeek=selectedDate&&plannedSession(W()[week],day)
-      ?calendarMonday(selectedDate)
-      :ordered.find(monday=>monday>=todayWeek)||ordered.at(-1);
-  }
-  const current=ordered.indexOf(shownCalendarWeek);
-  const monday=new Date(shownCalendarWeek+'T00:00:00Z');
-  const sunday=new Date(monday);
-  sunday.setUTCDate(sunday.getUTCDate()+6);
-  $('#calendarRange').textContent='Del '+calendarDateFormat.format(monday)+' al '+calendarDateFormat.format(sunday);
-  for(const [id,offset] of [['#calendarPrev',-1],['#calendarNext',1]]){
-    const button=$(id);
-    button.disabled=!ordered[current+offset];
-    button.onclick=()=>{
-      shownCalendarWeek=ordered[current+offset];
-      renderWorkoutCalendar();
-      if(button.disabled)$('#calendarRange').focus();
-    };
-  }
-  const sessions=dates.get(shownCalendarWeek);
-  sessions.sort((a,b)=>a.date.localeCompare(b.date));
   for(const {date,w,d} of sessions){
     const row=el(list,'div','calendar-session');
     row.dataset.theme=blockOf(w).theme;
     const button=el(row,'button','calendar-entry');
     button.type='button';
     if(w===week&&d===day)button.setAttribute('aria-current','true');
-    el(button,'time','',calendarDayFormat.format(new Date(date+'T00:00:00Z'))).dateTime=date;
+    if(date)el(button,'time','',calendarDayFormat.format(new Date(date+'T00:00:00Z'))).dateTime=date;
+    else el(button,'span','calendar-undated','Sin fecha');
     const text=el(button,'span');
     el(text,'strong','',namesFor(w)[d]);
     const state=sessionState(w,d);
     const meta=['Semana '+(w+1),'Día '+dayNumber(w,d),state==='terminada'?'Hecha':state==='omitida'?'Omitida':movedDateFor(w,d)?'Reprogramada':''].filter(Boolean);
     el(text,'small','',meta.join(' · '));
     button.onclick=()=>openCalendarWorkout(w,d);
-    if(!state){
+    if(date&&!state){
       const actions=el(row,'div','calendar-session-actions');
       row.classList.add('calendar-do-today');
       const recover=el(actions,'button','ibtn pri calendar-move','Hacer hoy');
@@ -1672,8 +1679,7 @@ function render(){
   progress()}
 function go(w,d,scrollToTop=true){
   week=w;day=W()[w].days[d]?d:0;
-  const date=scheduledDateFor(week,day);
-  if(date&&plannedSession(W()[week],day))shownCalendarWeek=calendarMonday(date);
+  shownCalendarWeek=null;
   if(scrollToTop)window.scrollTo({top:0,behavior:'smooth'});
   render();
 }
