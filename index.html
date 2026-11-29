@@ -242,6 +242,20 @@ input[type=text]{width:100%;min-height:2.8rem;border:1px solid #46514a;backgroun
 .library-tabs button[aria-pressed=true]{border-color:var(--acc);color:var(--acc)}
 .routine-folder-card{border:1px solid var(--line);border-radius:.7rem;padding:.65rem;margin:.45rem 0;overflow-wrap:anywhere}
 .routine-folder-card h4{margin:0}
+.routine-folder-done{margin:.7rem 0 .4rem;border-top:1px solid var(--line);padding-top:.55rem}
+.routine-folder-done h5{font-size:.88rem;margin:0 0 .35rem}
+.routine-folder-done ul{list-style:none;padding:0;margin:0}
+.routine-folder-done li{display:flex;justify-content:space-between;align-items:center;gap:.5rem;flex-wrap:wrap;padding:.4rem 0}
+.routine-folder-done li+li{border-top:1px solid var(--line)}
+.routine-folder-done .done-session-info{flex:1 1 12rem;min-width:0}
+.routine-folder-done strong,.routine-folder-done small{display:block}
+.routine-folder-done small{color:var(--mut);margin-top:.2rem}
+#routineOverviewDialog{width:min(100% - 1.2rem,44rem)}
+#routineOverviewDialog summary{gap:.5rem;justify-content:space-between}
+#routineOverviewDialog summary strong{color:var(--ink);overflow-wrap:anywhere}
+#routineOverviewDialog .overview-day{margin-bottom:.45rem;padding:.35rem .7rem}
+#routineOverviewDialog .overview-state{flex:none;color:var(--bk);font-size:.78rem}
+#routineOverviewDialog .overview-day .exercise-section{margin:.65rem 0 .3rem}
 .routine-folder-card p{color:var(--mut);font-size:.88rem;margin:.35rem 0}
 .routine-folder-actions{display:flex;flex-wrap:wrap;gap:.4rem;margin-top:.45rem}
 .member-folder-list{margin:.65rem 0}
@@ -446,6 +460,15 @@ input[type=text]{width:100%;min-height:2.8rem;border:1px solid #46514a;backgroun
   <h2 id="memberFolderTitle">Mis rutinas</h2>
   <div id="memberFolderList" class="member-folder-list"></div>
   <form method="dialog"><button class="ibtn" type="submit">Cerrar</button></form>
+</dialog>
+<dialog id="routineOverviewDialog" aria-labelledby="routineOverviewTitle">
+  <h2 id="routineOverviewTitle">Rutina completa</h2>
+  <p id="routineOverviewMember"></p>
+  <div id="routineOverviewBlocks"></div>
+  <div class="lbl">Semana</div>
+  <nav class="chips" id="routineOverviewWeeks" aria-label="Semanas de la rutina"></nav>
+  <div id="routineOverviewDays"></div>
+  <form method="dialog" class="summary-actions"><button class="ibtn" type="submit">Cerrar</button></form>
 </dialog>
 <dialog id="historyDialog" aria-labelledby="historyTitle">
   <h2 id="historyTitle">Progresión</h2>
@@ -720,6 +743,7 @@ function routineViews(records,reader){
   });
 }
 function summarizeRoutine(weeks,read){
+  const completed=[];
   let currentWeek=null;
   let total=0,done=0,omitted=0,dated=0,lastDate=null,lastActivity=0;
   for(const [week,schedule] of weeks.entries()){
@@ -733,10 +757,13 @@ function summarizeRoutine(weeks,read){
       }
       const state=sessionState(week,day,weeks,read);
       if(state==='terminada'||state==='omitida'){
-        if(state==='terminada')done++;
-        else omitted++;
         const value=read(finishKey(week,day,weeks)).replace(/^omitida:/,'');
-        lastActivity=Math.max(lastActivity,Date.parse(value)||0);
+        const timestamp=Date.parse(value)||0;
+        if(state==='terminada'){
+          done++;
+          completed.push({week,day:dayId(week,day,weeks),name:(schedule.dayNames||P0.dayNames)[day],timestamp});
+        }else omitted++;
+        lastActivity=Math.max(lastActivity,timestamp);
       }else if(currentWeek===null){
         currentWeek=week;
       }
@@ -744,10 +771,40 @@ function summarizeRoutine(weeks,read){
   }
   const explicit=weeks[0].routineEndDate;
   const end=explicit?(lastDate&&lastDate>explicit?lastDate:explicit):dated===total?lastDate:null;
-  return {total,done,omitted,end,lastActivity,currentWeek};
+  return {total,done,omitted,end,lastActivity,currentWeek,completed};
 }
 
-function renderRoutineFolder(container,active,archived,read,actions){
+function renderFolderSessions(card,routine,completed,openSession){
+  const section=el(card,'section','routine-folder-done');
+  el(section,'h5','','Sesiones hechas');
+  if(!completed.length){
+    el(section,'p','','Todavía no hay sesiones marcadas como terminadas.');
+    return;
+  }
+  const sorted=[...completed].sort((a,b)=>b.timestamp-a.timestamp||b.week-a.week||b.day-a.day);
+  function draw(parent,sessions){
+    const list=el(parent,'ul');
+    for(const session of sessions){
+      const row=el(list,'li');
+      const info=el(row,'div','done-session-info');
+      el(info,'strong','',session.name);
+      const date=completionDateFormat.format(session.timestamp);
+      el(info,'small','','Semana '+(session.week+1)+' · Hecho el '+date);
+      const button=el(row,'button','ibtn','Ver detalle');
+      button.type='button';
+      button.setAttribute('aria-label','Ver detalle de '+session.name+' del '+date);
+      button.onclick=()=>openSession(routine,{...session,cycleId:routine.cycleId??null});
+    }
+  }
+  draw(section,sorted.slice(0,3));
+  if(sorted.length>3){
+    const more=el(section,'details');
+    el(more,'summary','','Ver '+(sorted.length-3)+' más');
+    draw(more,sorted.slice(3));
+  }
+}
+
+function renderRoutineFolder(container,active,archived,read,actions,openSession){
   container.replaceChildren();
   function group(title,routines,empty,current){
     el(container,'h3','',title);
@@ -756,7 +813,7 @@ function renderRoutineFolder(container,active,archived,read,actions){
       const card=el(container,'article','routine-folder-card');
       el(card,'h4','',routine.label);
       const summary=summarizeRoutine(routine.weeks,routine.read);
-      const {done,total,omitted,end,currentWeek,lastActivity}=summary;
+      const {done,total,omitted,end,currentWeek,lastActivity,completed}=summary;
       el(card,'p','',done+' de '+total+' sesiones hechas'+(omitted?' · '+omitted+' omitidas':''));
       if(current&&currentWeek!==null){
         const phase=planBlock(routine.weeks[currentWeek],P0.blocks);
@@ -764,6 +821,7 @@ function renderRoutineFolder(container,active,archived,read,actions){
       }
       if(current&&end)el(card,'p','','Fin previsto · '+dateLabel(end));
       if(!current&&lastActivity)el(card,'p','','Último registro · '+completionDateFormat.format(lastActivity));
+      if(openSession)renderFolderSessions(card,routine,completed,openSession);
       actions(el(card,'div','routine-folder-actions'),routine,current);
     }
   }
@@ -1032,12 +1090,75 @@ videoDialog.addEventListener('close',()=>{
   videoNotice('');
 });
 
+function openRoutineOverview(profileName,routine,openSession){
+  const dialog=$('#routineOverviewDialog');
+  const blockBox=$('#routineOverviewBlocks'),weekBox=$('#routineOverviewWeeks'),dayBox=$('#routineOverviewDays');
+  $('#routineOverviewTitle').textContent=routine.label;
+  $('#routineOverviewMember').textContent=profileName;
+  const {weeks,read}=routine;
+  const summary=summarizeRoutine(weeks,read);
+  let activeWeek=summary.currentWeek??0;
+  const groups=new Map();
+  weeks.forEach((week,index)=>{if(!groups.has(week.number))groups.set(week.number,index);});
+  function draw(){
+    const active=weeks[activeWeek],phase=planBlock(active,P0.blocks);
+    dialog.dataset.theme=phase.theme;
+    blockBox.replaceChildren();
+    if([...groups.keys()].some(Boolean)){
+      el(blockBox,'div','lbl','Bloque');
+      const nav=el(blockBox,'nav','chips');
+      nav.setAttribute('aria-label','Bloques de la rutina');
+      chips(nav,[...groups].map(([id,w])=>{
+        const block=planBlock(weeks[w],P0.blocks);
+        return {id,theme:block.theme,html:'<b>'+esc(block.name||'Semanas sin bloque')+'</b>'};
+      }),active.number,number=>{activeWeek=groups.get(number);draw();blockBox.querySelector('[aria-pressed=true]')?.focus();});
+    }
+    chips(weekBox,weeks.flatMap((week,index)=>week.number===active.number?[{
+      id:index,html:'<b>Semana '+(index+1)+'</b>'+(week.percentage===null?'':esc(week.percentage)+'%')
+    }]:[]),activeWeek,index=>{activeWeek=index;draw();weekBox.querySelector('[aria-pressed=true]')?.focus();});
+    dayBox.replaceChildren();
+    const planned=active.days.map((_,day)=>day).filter(day=>plannedSession(active,day));
+    if(!planned.length)el(dayBox,'p','','No hay sesiones previstas en esta semana.');
+    for(const [index,day] of planned.entries()){
+      const session=el(dayBox,'details','ex overview-day');
+      session.open=index===0;
+      const title=el(session,'summary');
+      const name=(active.dayNames||P0.dayNames)[day];
+      el(title,'strong','','Día '+dayNumber(activeWeek,day,weeks)+' · '+name);
+      const state=sessionState(activeWeek,day,weeks,read);
+      el(title,'span','overview-state',state==='terminada'?'Hecha':state==='omitida'?'Omitida':'Pendiente');
+      const date=scheduledDateFor(activeWeek,day,weeks,read);
+      if(date)el(session,'p','m','Fecha prevista · '+dateLabel(date));
+      const exercises=active.days[day];
+      if(exercises.length)archiveExercises(session,exercises);
+      else el(session,'p','','Sesión sin ejercicios pautados.');
+      const detail=el(session,'button','ibtn','Ver registro de la sesión');
+      detail.type='button';
+      detail.onclick=()=>{
+        dialog.close();
+        openSession({cycleId:routine.cycleId??null,week:activeWeek,day:dayId(activeWeek,day,weeks)});
+      };
+    }
+  }
+  draw();
+  dialog.showModal();
+}
+$('#routineOverviewDialog').addEventListener('close',()=>{
+  for(const id of ['#routineOverviewBlocks','#routineOverviewWeeks','#routineOverviewDays'])$(id).replaceChildren();
+  $('#routineOverviewMember').textContent='';
+});
+
 function archiveExercises(parent,exercises){
-  const list=el(parent,'ul','archived-exercises');
+  let previousSection='',list;
   for(const exercise of exercises){
+    if(!list||exercise.section!==previousSection){
+      if(exercise.section)el(parent,'h3','exercise-section',[exercise.section,exercise.sectionNote].filter(Boolean).join(' · '));
+      list=el(parent,'ul','archived-exercises');
+    }
+    previousSection=exercise.section;
     const item=el(list,'li','',exercise.labels.join(' + '));
     const prescription=exercise.skipped?['No previsto en esta sesión']:[
-      exercise.warmup?'Calentamiento':'', exercise.sets?exercise.sets+' series':'',
+      exercise.warmup?'Calentamiento':exercise.labels.length>1?'Superserie':'', exercise.sets?exercise.sets+' series':'',
       exercise.reps?exercise.reps+' reps':'', exercise.rir?'RIR '+exercise.rir:'',
       exercise.tempo?'Tempo '+exercise.tempo:'', exercise.rest?'Descanso '+exercise.rest:''
     ].filter(Boolean);
@@ -1670,15 +1791,18 @@ async function showMemberHistory(exercise,button,view='progress'){
     if(view==='folder'){
       const dialog=$('#memberFolderDialog'),list=$('#memberFolderList');
       renderRoutineFolder(list,routine,archived,read,(actions,item,current)=>{
-        const open=el(actions,'button','ibtn','Ver sesiones');
+        const open=el(actions,'button','ibtn','Ver rutina completa');
         open.type='button';
         open.onclick=()=>{
           dialog.close();
-          openTracking(member(),[item],!current,false,accountVideos,accountId);
+          openRoutineOverview(member(),item,focus=>openTracking(member(),[item],false,false,accountVideos,accountId,focus));
         };
         const progress=el(actions,'button','ibtn','Ver progresión');
         progress.type='button';
         progress.onclick=()=>{dialog.close();openHistory(member(),[item]);};
+      },(item,session)=>{
+        dialog.close();
+        openTracking(member(),[item],false,false,accountVideos,accountId,session);
       });
       if(!previousAvailable)el(list,'p','','Ahora mismo no se pudieron cargar tus rutinas anteriores.');
       dialog.showModal();
@@ -1741,6 +1865,7 @@ window.KukisWorkout={
     if(videoDialog.open)videoDialog.close();
     videoView=null;clearVideoPlayer();
     if($('#profilePhotoDialog').open)$('#profilePhotoDialog').close();
+    if($('#routineOverviewDialog').open)$('#routineOverviewDialog').close();
     if($('#memberFolderDialog').open)$('#memberFolderDialog').close();
     $('#memberFolderList').replaceChildren();
     if($('#historyDialog').open)$('#historyDialog').close();
@@ -3375,10 +3500,13 @@ function showTemplateLibrary(container,account,members){
       const unavailable=(plan&&!valid(plan))||archived.some(record=>!valid(record));
       memberStatus.textContent=unavailable?'Hay rutinas cuyo formato no se puede mostrar.':'';
       renderRoutineFolder(memberList,plan&&valid(plan)?plan:null,archived.filter(valid),read,(actions,item)=>{
-        for(const [label,kind] of [['Seguimiento','tracking'],['Ver progresión','history']]){
-          button(actions,label,()=>workout.coachReport(member,item.weeks,kind,remote,{cycle_id:item.cycleId,cycle_title:item.label},[],store));
-        }
+        const report=(kind,focus)=>workout.coachReport(member,item.weeks,kind,remote,{cycle_id:item.cycleId,cycle_title:item.label},[],store,focus);
+        button(actions,'Ver rutina completa',()=>openRoutineOverview(member.name,item,focus=>report('tracking',focus)),true);
+        button(actions,'Seguimiento',()=>report('tracking'));
+        button(actions,'Ver progresión',()=>report('history'));
         button(actions,'Guardar como plantilla',()=>saveDraft(item.weeks,item.label));
+      },(item,session)=>{
+        workout.coachReport(member,item.weeks,'tracking',remote,{cycle_id:item.cycleId,cycle_title:item.label},[],store,session);
       });
     }catch{
       if(profile===account&&request===folderRequest)memberStatus.textContent='No se pudo abrir esta carpeta. Pulsa «Actualizar carpeta» para reintentar.';
