@@ -229,6 +229,14 @@ input[type=text]{width:100%;min-height:2.8rem;border:1px solid #46514a;backgroun
 .coach-day .exercise-section{margin-top:1.15rem}
 .portal .muted { color: #a6ad9e; }
 .template-library>summary{color:var(--ink);font-weight:750;font-size:1.06rem}
+.library-tabs{margin:.15rem 0 .65rem}
+.library-tabs button[aria-pressed=true]{border-color:var(--acc);color:var(--acc)}
+.routine-folder-card{border:1px solid var(--line);border-radius:.7rem;padding:.65rem;margin:.45rem 0;overflow-wrap:anywhere}
+.routine-folder-card h4{margin:0}
+.routine-folder-card p{color:var(--mut);font-size:.88rem;margin:.35rem 0}
+.routine-folder-actions{display:flex;flex-wrap:wrap;gap:.4rem;margin-top:.45rem}
+.member-folder-list{margin:.65rem 0}
+.member-folder-list h3{margin:.65rem 0 .25rem}
 .template-library .template-folder,.template-library .template-card{padding:.2rem .45rem;border:1px solid var(--line);border-radius:.55rem;margin:.4rem 0}
 .template-library .template-card summary{color:var(--ink)}
 .template-library label,.template-assignment label{margin-bottom:.45rem}
@@ -350,7 +358,7 @@ input[type=text]{width:100%;min-height:2.8rem;border:1px solid #46514a;backgroun
     <button class="ibtn" id="syncNow" type="button" hidden>Sincronizar registro</button>
     <button class="ibtn" id="openProfilePhoto" type="button">Foto de perfil</button>
     <button class="ibtn" id="memberSessions" type="button">Historial de sesiones</button>
-    <button class="ibtn" id="memberRoutines" type="button">Rutinas anteriores</button>
+    <button class="ibtn" id="memberRoutines" type="button">Mis rutinas</button>
     <button class="ibtn" id="allHistory" type="button">Progresión por ejercicio</button>
     <button class="ibtn" id="reloadPlan" type="button">Actualizar rutina</button>
     <button class="ibtn" id="leaveWorkout" type="button">Salir de la cuenta</button>
@@ -416,6 +424,11 @@ input[type=text]{width:100%;min-height:2.8rem;border:1px solid #46514a;backgroun
   <form method="dialog"><button class="ibtn" type="submit">Cerrar</button></form>
 </dialog>
 
+<dialog id="memberFolderDialog" aria-labelledby="memberFolderTitle">
+  <h2 id="memberFolderTitle">Mis rutinas</h2>
+  <div id="memberFolderList" class="member-folder-list"></div>
+  <form method="dialog"><button class="ibtn" type="submit">Cerrar</button></form>
+</dialog>
 <dialog id="historyDialog" aria-labelledby="historyTitle">
   <h2 id="historyTitle">Progresión</h2>
   <p id="historyMember"></p>
@@ -688,6 +701,59 @@ function routineViews(records,reader){
       label:plan.cycle_title||'Rutina '+(index+1)};
   });
 }
+function summarizeRoutine(weeks,read){
+  let currentWeek=null;
+  let total=0,done=0,omitted=0,dated=0,lastDate=null,lastActivity=0;
+  for(const [week,schedule] of weeks.entries()){
+    for(const day of schedule.days.keys()){
+      if(!plannedSession(schedule,day))continue;
+      total++;
+      const date=scheduledDateFor(week,day,weeks,read);
+      if(date){
+        dated++;
+        if(!lastDate||date>lastDate)lastDate=date;
+      }
+      const state=sessionState(week,day,weeks,read);
+      if(state==='terminada'||state==='omitida'){
+        if(state==='terminada')done++;
+        else omitted++;
+        const value=read(finishKey(week,day,weeks)).replace(/^omitida:/,'');
+        lastActivity=Math.max(lastActivity,Date.parse(value)||0);
+      }else if(currentWeek===null){
+        currentWeek=week;
+      }
+    }
+  }
+  const explicit=weeks[0].routineEndDate;
+  const end=explicit?(lastDate&&lastDate>explicit?lastDate:explicit):dated===total?lastDate:null;
+  return {total,done,omitted,end,lastActivity,currentWeek};
+}
+
+function renderRoutineFolder(container,active,archived,read,actions){
+  container.replaceChildren();
+  function group(title,routines,empty,current){
+    el(container,'h3','',title);
+    if(!routines.length)el(container,'p','',empty);
+    for(const routine of routines){
+      const card=el(container,'article','routine-folder-card');
+      el(card,'h4','',routine.label);
+      const summary=summarizeRoutine(routine.weeks,routine.read);
+      const {done,total,omitted,end,currentWeek,lastActivity}=summary;
+      el(card,'p','',done+' de '+total+' sesiones hechas'+(omitted?' · '+omitted+' omitidas':''));
+      if(current&&currentWeek!==null){
+        const phase=planBlock(routine.weeks[currentWeek],P0.blocks);
+        el(card,'p','',[phase.name,'Semana '+(currentWeek+1)].filter(Boolean).join(' · '));
+      }
+      if(current&&end)el(card,'p','','Fin previsto · '+dateLabel(end));
+      if(!current&&lastActivity)el(card,'p','','Último registro · '+completionDateFormat.format(lastActivity));
+      actions(el(card,'div','routine-folder-actions'),routine,current);
+    }
+  }
+  const routines=routineViews([...archived,...(active?[active]:[])],read);
+  group('Rutina actual',active?routines.slice(-1):[],'Todavía no hay una rutina asignada.',true);
+  group('Rutinas anteriores',routines.slice(0,archived.length).reverse(),'Todavía no hay rutinas archivadas.',false);
+}
+
 function measuredWeeks(rows){
   const groups=new Map();
   for(const row of rows){
@@ -1583,8 +1649,21 @@ async function showMemberHistory(exercise,button,view='progress'){
     if(PFX!==account||currentRoutine!==routine)return;
     if($('#accountDialog').open)$('#accountDialog').close();
     const base=programPrefix(accountNamespace,accountId), read=key=>readRecord(base,key);
-    if(view==='archive'){
-      openTracking(member(),routineViews(archived,read),true,!previousAvailable,accountVideos,accountId);
+    if(view==='folder'){
+      const dialog=$('#memberFolderDialog'),list=$('#memberFolderList');
+      renderRoutineFolder(list,routine,archived,read,(actions,item,current)=>{
+        const open=el(actions,'button','ibtn','Ver sesiones');
+        open.type='button';
+        open.onclick=()=>{
+          dialog.close();
+          openTracking(member(),[item],!current,false,accountVideos,accountId);
+        };
+        const progress=el(actions,'button','ibtn','Ver progresión');
+        progress.type='button';
+        progress.onclick=()=>{dialog.close();openHistory(member(),[item]);};
+      });
+      if(!previousAvailable)el(list,'p','','Ahora mismo no se pudieron cargar tus rutinas anteriores.');
+      dialog.showModal();
       return;
     }
     if(view==='sessions'){
@@ -1598,7 +1677,7 @@ async function showMemberHistory(exercise,button,view='progress'){
   }
 }
 $('#allHistory').onclick=()=>showMemberHistory(null,$('#allHistory'));
-$('#memberRoutines').onclick=()=>showMemberHistory(null,$('#memberRoutines'),'archive');
+$('#memberRoutines').onclick=()=>showMemberHistory(null,$('#memberRoutines'),'folder');
 $('#memberSessions').onclick=()=>showMemberHistory(null,$('#memberSessions'),'sessions');
 window.KukisWorkout={
   template:P0,
@@ -1644,6 +1723,8 @@ window.KukisWorkout={
     if(videoDialog.open)videoDialog.close();
     videoView=null;clearVideoPlayer();
     if($('#profilePhotoDialog').open)$('#profilePhotoDialog').close();
+    if($('#memberFolderDialog').open)$('#memberFolderDialog').close();
+    $('#memberFolderList').replaceChildren();
     if($('#historyDialog').open)$('#historyDialog').close();
     if($('#trackingDialog').open)$('#trackingDialog').close();
     for(const dialog of document.querySelectorAll('#workout dialog[open]'))dialog.close();
@@ -3082,28 +3163,8 @@ function routineAgendaEntry(member,plan,records,readLocal,today=calendarToday())
   if(!plan||!validWeeks(plan.weeks,template))return null;
   const weeks=plan.weeks,prefix=cyclePrefix(plan.cycle_id);
   const read=key=>records?records.get(prefix+key)?.record_value:readLocal(prefix+key);
-  let total=0,done=0,omitted=0,dated=0,lastDate=null,lastActivity=0;
-  for(const [week,schedule] of weeks.entries()){
-    for(const day of schedule.days.keys()){
-      if(!plannedSession(schedule,day))continue;
-      total++;
-      const date=scheduledDateFor(week,day,weeks,read);
-      if(date){
-        dated++;
-        if(!lastDate||date>lastDate)lastDate=date;
-      }
-      const state=sessionState(week,day,weeks,read);
-      if(state==='terminada'||state==='omitida'){
-        if(state==='terminada')done++;
-        else omitted++;
-        const value=read(finishKey(week,day,weeks)).replace(/^omitida:/,'');
-        lastActivity=Math.max(lastActivity,Date.parse(value)||0);
-      }
-    }
-  }
+  const {total,done,omitted,end,lastActivity}=summarizeRoutine(weeks,read);
   if(!total)return null;
-  const explicit=weeks[0].routineEndDate;
-  const end=explicit?(lastDate&&lastDate>explicit?lastDate:explicit):dated===total?lastDate:null;
   const daysLeft=end?(Date.parse(end)-Date.parse(today))/86400000:null;
   const closed=done+omitted===total;
   const type=done===total?'Rutina finalizada':closed?'Rutina cerrada con sesiones omitidas':
@@ -3212,7 +3273,7 @@ function coachReview(container,account,members,updateAgenda){
   run(refresh,load);
 }
 
-let coachTemplates=null;
+let coachTemplates=null,openCoachFolder=null;
 const emptyTemplateLibrary=()=>({folders:[],templates:[]});
 function templateWeeks(source,start){
   const weeks=structuredClone(source);
@@ -3238,10 +3299,81 @@ function templateWeeks(source,start){
 function showTemplateLibrary(container,account,members){
   const panel=element(container,'details',undefined,'panel template-library');
   element(panel,'summary','Biblioteca de entrenos');
-  const status=element(panel,'p',undefined,'muted');
+  const tabs=element(panel,'div',undefined,'toolbar library-tabs');
+  tabs.setAttribute('role','group');
+  tabs.setAttribute('aria-label','Biblioteca de entrenos');
+  const templateTab=button(tabs,'Plantillas',()=>selectView(false));
+  const memberTab=button(tabs,'Socios',()=>selectView(true));
+  const templatesView=element(panel,'div');
+  const status=element(templatesView,'p',undefined,'muted');
   status.setAttribute('role','status');
-  const body=element(panel,'div');
-  let saved=null,pendingDraft=null,loading=false;
+  const body=element(templatesView,'div');
+  const membersView=element(panel,'div');
+  const memberPicker=field(membersView,'Carpeta del socio','select');
+  const memberStatus=element(membersView,'p',undefined,'muted');
+  memberStatus.setAttribute('role','status');
+  const memberList=element(membersView,'div',undefined,'member-folder-list');
+  const reloadFolder=button(membersView,'Actualizar carpeta',null);
+  reloadFolder.addEventListener('click',loadFolder);
+  let saved=null,pendingDraft=null,loading=false,folderRequest=0;
+  function refreshMembers(){
+    const selected=memberPicker.value;
+    memberPicker.replaceChildren();
+    option(memberPicker,'','Selecciona un socio');
+    for(const member of [...members].sort((a,b)=>a.name.localeCompare(b.name,'es')))option(memberPicker,member.id,member.name);
+    memberPicker.value=members.some(member=>member.id===selected)?selected:'';
+  }
+  function selectView(showMembers,memberId){
+    templatesView.hidden=showMembers;
+    membersView.hidden=!showMembers;
+    templateTab.setAttribute('aria-pressed',String(!showMembers));
+    memberTab.setAttribute('aria-pressed',String(showMembers));
+    if(showMembers){
+      refreshMembers();
+      if(memberId)memberPicker.value=memberId;
+      return loadFolder();
+    }else if(!saved&&!loading&&panel.open)run(templateTab,load);
+  }
+  async function loadFolder(){
+    const member=members.find(item=>item.id===memberPicker.value);
+    const request=++folderRequest;
+    memberList.replaceChildren();
+    reloadFolder.disabled=true;
+    if(!member){
+      memberStatus.textContent=members.length?'Elige un socio para ver sus rutinas.':'Todavía no tienes socios asignados.';
+      return;
+    }
+    memberStatus.textContent='Cargando rutinas de '+member.name+'…';
+    try{
+      const [plan,archived,remote]=await Promise.all([
+        store.plan(member.id),store.routineHistory(member.id),config.demo?null:store.trainingLog(member.id)
+      ]);
+      if(profile!==account||request!==folderRequest)return;
+      const prefix=programPrefix(store.namespace,member.id);
+      const read=remote?key=>remote.get(key):key=>readRecord(prefix,key);
+      const valid=record=>validWeeks(record.weeks,template);
+      const unavailable=(plan&&!valid(plan))||archived.some(record=>!valid(record));
+      memberStatus.textContent=unavailable?'Hay rutinas cuyo formato no se puede mostrar.':'';
+      renderRoutineFolder(memberList,plan&&valid(plan)?plan:null,archived.filter(valid),read,(actions,item)=>{
+        for(const [label,kind] of [['Seguimiento','tracking'],['Ver progresión','history']]){
+          button(actions,label,()=>workout.coachReport(member,item.weeks,kind,remote,{cycle_id:item.cycleId,cycle_title:item.label},[],store));
+        }
+        button(actions,'Guardar como plantilla',()=>saveDraft(item.weeks,item.label));
+      });
+    }catch{
+      if(profile===account&&request===folderRequest)memberStatus.textContent='No se pudo abrir esta carpeta. Pulsa «Actualizar carpeta» para reintentar.';
+    }finally{
+      if(profile===account&&request===folderRequest)reloadFolder.disabled=false;
+    }
+  }
+  memberPicker.addEventListener('change',loadFolder);
+  selectView(false);
+  openCoachFolder=async member=>{
+    panel.open=true;
+    await selectView(true,member.id);
+    memberPicker.focus({preventScroll:true});
+    memberPicker.scrollIntoView({block:'center'});
+  };
   async function load(){
     if(loading)return;
     loading=true;
@@ -3261,7 +3393,7 @@ function showTemplateLibrary(container,account,members){
       throw error;
     }finally{loading=false;}
   }
-  panel.addEventListener('toggle',()=>{if(panel.open&&!saved&&!loading)run(panel,load);});
+  panel.addEventListener('toggle',()=>{if(panel.open&&!templatesView.hidden&&!saved&&!loading)run(templateTab,load);});
   async function change(update,feedback){
     const current=saved, next=structuredClone(current.library);
     update(next);
@@ -3445,15 +3577,20 @@ function showTemplateLibrary(container,account,members){
     dialog.addEventListener('close',()=>dialog.remove(),{once:true});
     dialog.showModal();
   }
-  return async (weeks,name)=>{
+  async function saveDraft(weeks,name){
     pendingDraft={weeks:structuredClone(weeks),name};
     panel.open=true;
+    templatesView.hidden=false;
+    membersView.hidden=true;
+    templateTab.setAttribute('aria-pressed','true');
+    memberTab.setAttribute('aria-pressed','false');
     if(!saved)await load();
     else draw();
     const input=body.querySelector('.template-create input');
     input?.scrollIntoView({block:'center'});
     input?.focus({preventScroll:true});
-  };
+  }
+  return saveDraft;
 }
 
 async function home() {
@@ -3738,6 +3875,7 @@ function renderEditor(editor, selector) {
     if(!validWeeks(draft.weeks,template))throw new Error('Carga o revisa la rutina antes de guardarla como plantilla.');
     return coachTemplates(draft.weeks,routineTitle.value.trim());
   });
+  button(tools,'Carpeta del socio',()=>openCoachFolder(draft.member));
   button(tools, 'Seguimiento', () => coachReport('tracking'));
   button(tools, 'Ver progresión', () => coachReport('history'));
   button(tools, 'Recargar ficha', () => {
