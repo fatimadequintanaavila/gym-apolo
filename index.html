@@ -228,6 +228,11 @@ input[type=text]{width:100%;min-height:2.8rem;border:1px solid #46514a;backgroun
 .coach-day .exercise .grid{padding-top:.65rem;border-top:1px solid var(--line)}
 .coach-day .exercise-section{margin-top:1.15rem}
 .portal .muted { color: #a6ad9e; }
+.review-panel .toolbar{justify-content:space-between}
+.review-panel .review-item{padding:.85rem 0;border-top:1px solid var(--line)}
+.review-panel .review-item .toolbar{justify-content:flex-start}
+.review-panel .review-type{color:var(--acc);font-size:.76rem;font-weight:750}
+.review-panel .review-message{white-space:pre-wrap;overflow-wrap:anywhere}
 .portal button:disabled { opacity: .48; cursor: default; }
 #portalStatus { color: #d4e2bc; min-height: 1.3em; }
 .portal [data-error] { color: #ffb9ae; }
@@ -943,7 +948,7 @@ function archiveExercises(parent,exercises){
     if(exercise.note)el(item,'small','',exercise.note);
   }
 }
-function openTracking(profileName,routines,archiveOnly=false,unavailable=false,videos=null,owner=null){
+function openTracking(profileName,routines,archiveOnly=false,unavailable=false,videos=null,owner=null,focus=null){
   const dialog=$('#trackingDialog'), content=$('#trackingContent'), picker=$('#trackingWeek');
   const routinePicker=$('#trackingRoutine');
   $('#trackingTitle').textContent=archiveOnly?'Rutinas anteriores':'Seguimiento';
@@ -958,9 +963,10 @@ function openTracking(profileName,routines,archiveOnly=false,unavailable=false,v
     return;
   }
   routines.forEach((routine,index)=>{el(routinePicker,'option','',routine.label).value=String(index)});
-  routinePicker.value=String(routines.length-1);
+  const focusedRoutine=focus?routines.findIndex(routine=>(routine.cycleId??null)===focus.cycleId):-1;
+  routinePicker.value=String(focusedRoutine<0?routines.length-1:focusedRoutine);
   let sessions=[],latest=null;
-  function chooseRoutine(){
+  function chooseRoutine(spot=null){
     const {weeks,read,cycleId}=routines[Number(routinePicker.value)];
     picker.replaceChildren();
     latest=null;
@@ -979,10 +985,10 @@ function openTracking(profileName,routines,archiveOnly=false,unavailable=false,v
     let lastWithRecords=0;
     sessions.forEach((items,index)=>{if(items.some(item=>item.state||item.comment||item.rows.length||item.movedTo))lastWithRecords=index});
     sessions.forEach((_,week)=>{el(picker,'option','','Semana '+(week+1)).value=String(week)});
-    picker.value=String(lastWithRecords);
-    draw();
+    picker.value=String(spot&&sessions[spot.week]?spot.week:lastWithRecords);
+    draw(spot?.day);
   }
-  function draw(){
+  function draw(pinnedDay){
     const items=sessions[Number(picker.value)]||[];
     content.replaceChildren();
     const completed=items.filter(item=>item.finished).length;
@@ -994,7 +1000,8 @@ function openTracking(profileName,routines,archiveOnly=false,unavailable=false,v
     }
     for(const [index,item] of items.entries()){
       const details=el(content,'details','tracking-session');
-      if(archiveOnly&&index===0)details.open=true;
+      if((archiveOnly&&index===0)||item.day===pinnedDay)details.open=true;
+      if(item.day===pinnedDay)details.dataset.reviewFocus='';
       const heading=el(details,'summary');
       el(heading,'strong','',item.title);
       el(heading,'span','',item.finished?'Terminada':item.state==='omitida'?'Omitida':item.rows.length||item.comment?'En curso':item.movedTo?'Movida':'Pendiente');
@@ -1035,10 +1042,13 @@ function openTracking(profileName,routines,archiveOnly=false,unavailable=false,v
       for(const row of item.rows.filter(row=>row.nt))el(details,'p','',row.name+': '+row.nt);
     }
   }
-  picker.onchange=draw;
-  routinePicker.onchange=chooseRoutine;
-  chooseRoutine();
+  picker.onchange=()=>draw();
+  routinePicker.onchange=()=>chooseRoutine();
+  chooseRoutine(focusedRoutine<0?null:focus);
   dialog.showModal();
+  const target=content.querySelector('[data-review-focus] > summary');
+  target?.focus({preventScroll:true});
+  target?.scrollIntoView({block:'nearest'});
 }
 $('#trackingDialog').addEventListener('close',()=>{
   if($('#trackingDialog').open)return;
@@ -1600,11 +1610,11 @@ window.KukisWorkout={
     }
     render();
   },
-  coachReport(profile,weeks,kind,remote,routine={},archived=[],videos=null){
+  coachReport(profile,weeks,kind,remote,routine={},archived=[],videos=null,focus=null){
     const prefix=programPrefix('demo',profile.id);
     const read=remote?key=>remote.get(key):key=>readRecord(prefix,key);
-    const routines=routineViews([...archived,{...routine,weeks}],read);
-    if(kind==='tracking')openTracking(profile.name,routines,false,false,videos,profile.id);
+    const routines=routineViews(weeks?[...archived,{...routine,weeks}]:archived,read);
+    if(kind==='tracking')openTracking(profile.name,routines,false,false,videos,profile.id,focus);
     else openHistory(profile.name,routines);
   },
   trackChanges(callback){journalChange=callback;},
@@ -1993,6 +2003,21 @@ function onlineStore(config) {
           '&order=id.asc&limit='+pageSize+'&offset='+offset);
         records.push(...page);
         if(page.length<pageSize)return records;
+      }
+    },
+    async reviewLog(memberId) {
+      const records=new Map();
+      const filters=new URLSearchParams({
+        select:'record_key,record_value,changed_at,mutation_id',
+        member_id:'eq.'+memberId,
+        or:'(record_key.like.*comentario-sesion:*,record_key.like.*:fecha-socio,and(record_key.like.*sesion-finalizada:*,record_value.like.omitida:*))',
+        record_value:'not.is.null',order:'record_key.asc',limit:'500'
+      });
+      for(let offset=0;;offset+=500){
+        filters.set('offset',String(offset));
+        const page=await rest('training_log?'+filters);
+        for(const row of page)records.set(row.record_key,row);
+        if(page.length<500)return records;
       }
     },
     async trainingLog(memberId) {
@@ -2979,6 +3004,110 @@ async function signOut() {
   await store.signOut();
 }
 
+function reviewItems(member,routines,records,readLocal){
+  const items=[];
+  for(const routine of routines){
+    const {weeks,cycle_id:cycleId=null}=routine;
+    if(!validWeeks(weeks,template))continue;
+    const prefix=cyclePrefix(cycleId);
+    const get=key=>records?records.get(prefix+key)?.record_value:readLocal(prefix+key);
+    for(const [week,plan] of weeks.entries()){
+      for(const day of plan.days.keys()){
+        if(!plannedSession(plan,day))continue;
+        function add(key,type,detail){
+          const record=records?.get(prefix+key);
+          const value=get(key);
+          const timestamp=Date.parse(record?.changed_at||'')||0;
+          const localVersion=()=>{
+            let hash=2166136261;
+            for(const char of value)hash=Math.imul(hash^char.codePointAt(0),16777619);
+            return String(hash>>>0);
+          };
+          items.push({
+            id:member.id+':'+prefix+key,version:record?.mutation_id||record?.changed_at||localVersion(),
+            member,type,detail,timestamp,cycleId,week,day:dayId(week,day,weeks),
+            dayName:(plan.dayNames||template.dayNames)[day],block:plan.block
+          });
+        }
+        const comment=commentKey(week,day,weeks), text=get(comment)?.trim();
+        if(text)add(comment,'Comentario',text);
+        const completion=finishKey(week,day,weeks);
+        if(get(completion)?.startsWith('omitida:')){
+          const omitted=Date.parse(get(completion).slice('omitida:'.length));
+          add(completion,'Sesión omitida',Number.isFinite(omitted)?'Omitida el '+completionDateFormat.format(omitted):'');
+        }
+        const moved=movedDateFor(week,day,weeks,get);
+        if(moved)add(movedDateKey(week,day,weeks),'Entreno movido',dateLabel(dateFor(week,day,weeks))+' → '+dateLabel(moved));
+      }
+    }
+  }
+  return items;
+}
+
+function coachReview(container,account,members){
+  const panel=element(container,'section',undefined,'panel review-panel');
+  const header=element(panel,'div',undefined,'toolbar');
+  element(header,'h3','Por revisar');
+  const refresh=button(header,'Actualizar avisos',load);
+  const status=element(panel,'p',undefined,'muted');
+  status.setAttribute('role','status');
+  const list=element(panel,'div');
+  const seenPrefix=programPrefix(store.namespace,account.id)+'revisado:';
+  let items=[],failed=0;
+  function draw(){
+    list.replaceChildren();
+    const pending=items.filter(item=>readRecord(seenPrefix,item.id)!==item.version);
+    status.textContent=(pending.length?pending.length+(pending.length===1?' aviso pendiente':' avisos pendientes'):failed?'Sin avisos en las fichas que se han podido cargar.':'Estás al día.')+
+      (failed?' Algunas fichas no se pudieron consultar. Pulsa «Actualizar avisos» para reintentar.':'');
+    for(const item of pending){
+      const card=element(list,'article',undefined,'review-item');
+      element(card,'div',item.type,'review-type');
+      element(card,'strong',item.member.name+' · '+item.dayName);
+      element(card,'p',[item.block,'Semana '+(item.week+1),item.timestamp?completionDateFormat.format(item.timestamp):''].filter(Boolean).join(' · '),'muted');
+      if(item.detail)element(card,'p',item.detail,'review-message');
+      const actions=element(card,'div',undefined,'toolbar');
+      button(actions,'Abrir sesión',async()=>{
+        const [plan,archived,records]=await Promise.all([
+          store.plan(item.member.id),store.routineHistory(item.member.id),config.demo?null:store.trainingLog(item.member.id)
+        ]);
+        if(profile!==account)return;
+        const available=[...archived,plan].filter(Boolean);
+        if(!available.some(routine=>(routine.cycle_id??null)===item.cycleId&&validWeeks(routine.weeks,template)&&
+          routine.weeks[item.week]?.days.some((_,day)=>dayId(item.week,day,routine.weeks)===item.day&&plannedSession(routine.weeks[item.week],day)))){
+          throw new Error('Esa sesión ya no está disponible. Actualiza los avisos.');
+        }
+        workout.coachReport(item.member,plan?.weeks,'tracking',records,plan,archived,store,item);
+      });
+      button(actions,'Marcar como revisado',()=>{
+        try {localStorage.setItem(seenPrefix+item.id,item.version);}
+        catch {throw new Error('No se pudo guardar la revisión en este navegador.');}
+        draw();
+        refresh.focus({preventScroll:true});
+      });
+    }
+  }
+  async function load(){
+    status.textContent='Buscando avisos…';
+    const loaded=[];
+    const roster=[...members];
+    for(let offset=0;offset<roster.length;offset+=4){
+      const batch=await Promise.allSettled(roster.slice(offset,offset+4).map(async member=>{
+        const records=config.demo?null:await store.reviewLog(member.id);
+        if(records&&!records.size)return [];
+        const [plan,archived]=await Promise.all([store.plan(member.id),store.routineHistory(member.id)]);
+        const prefix=programPrefix(store.namespace,member.id);
+        return reviewItems(member,[...archived,plan].filter(Boolean),records,key=>readRecord(prefix,key));
+      }));
+      if(profile!==account)return;
+      loaded.push(...batch);
+    }
+    failed=loaded.filter(result=>result.status==='rejected').length;
+    items=loaded.flatMap(result=>result.status==='fulfilled'?result.value:[]).sort((a,b)=>b.timestamp-a.timestamp);
+    draw();
+  }
+  run(refresh,load);
+}
+
 async function home() {
   if (profile.role === 'trainer') {
     screen('Panel de entrenadora');
@@ -2992,6 +3121,9 @@ async function home() {
     const account=profile;
     const members = await store.members(account.id);
     if(profile!==account)return;
+    const review=element(content,'div');
+    content.insertBefore(review,area);
+    coachReview(review,account,members);
     let selectionVersion=0;
     async function previewMember(member){
       const version=++selectionVersion;
