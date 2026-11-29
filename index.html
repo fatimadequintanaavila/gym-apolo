@@ -63,7 +63,8 @@ main{padding:.9rem 0 8rem}
 .calendar-entry time{color:var(--bk);font-weight:750;font-size:.82rem;text-align:center}
 .calendar-entry strong,.calendar-entry small{display:block;overflow-wrap:anywhere}
 .calendar-entry small,.calendar-empty{color:var(--mut)}
-.coach-day .hero .day-date{margin-top:.45rem;color:var(--ink)}
+.coach-day .hero .session-date{margin:.75rem 0;max-width:20rem}
+.coach-day .hero .session-date input{min-width:0}
 @media print{.workout-calendar{display:none!important}}
 .sr[data-resume=true]{outline:2px solid var(--acc);outline-offset:1px}
 .series-controls{display:grid;justify-items:center}
@@ -1092,8 +1093,13 @@ function renderWorkoutCalendar(){
     });
   }
   list.replaceChildren();
-  calendar.hidden=dates.size===1&&dates.get(todayWeek).length===0;
-  if(calendar.hidden)return;
+  calendar.hidden=false;
+  const hasDates=dates.size>1||dates.get(todayWeek).length>0;
+  $('#calendarRange').parentElement.hidden=!hasDates;
+  if(!hasDates){
+    el(list,'p','calendar-empty','Tu entrenadora aún no ha puesto fecha a las sesiones.');
+    return;
+  }
   const ordered=[...dates.keys()].sort();
   if(!dates.has(shownCalendarWeek))shownCalendarWeek=todayWeek;
   const current=ordered.indexOf(shownCalendarWeek);
@@ -3285,13 +3291,21 @@ function renderEditor(editor, selector) {
     const context=[block.name,'Semana '+(draft.week+1),'Día '+dayNumber(draft.week,draft.day,draft.weeks)];
     element(hero,'div',context.filter(Boolean).join(' · '),'k');
     const dayTitle=element(hero,'h2',names[draft.day]||'Día sin título');
-    const dateDisplay=element(hero,'p',undefined,'day-date');
-    const refreshDate=()=>{
-      const date=dateFor(draft.week,draft.day,draft.weeks);
-      dateDisplay.textContent=date?'Fecha prevista · '+dateLabel(date):'';
-      dateDisplay.hidden=!date;
-    };
-    refreshDate();
+    const sessionDate=field(hero,'Fecha prevista','input','session-date');
+    sessionDate.type='date';
+    sessionDate.min='1000-01-01';
+    sessionDate.max='9999-12-31';
+    sessionDate.value=dateFor(draft.week,draft.day,draft.weeks)||'';
+    sessionDate.addEventListener('change',()=>{
+      const date=sessionDate.value;
+      if(sessionDate.validity.badInput||date&&!validDayDate(date)){
+        sessionDate.value=dateFor(draft.week,draft.day,draft.weeks)||'';
+        message('Selecciona una fecha válida.',true);
+        return;
+      }
+      selectedWeek.dayDates??=selectedWeek.days.map(()=>null);
+      selectedWeek.dayDates[draft.day]=date||null;
+    });
     const settings=element(hero,'details',undefined,'session-settings');
     element(settings,'summary','Editar día');
     const sessionInfo=element(settings,'div',undefined,'grid');
@@ -3306,22 +3320,6 @@ function renderEditor(editor, selector) {
       const name=title.value.trim()||'Día sin título';
       dayTitle.textContent=name;
       days.children[draft.day].lastChild.textContent=name;
-    });
-    const sessionDate=field(sessionInfo,'Fecha prevista','input','wide');
-    sessionDate.type='date';
-    sessionDate.min='1000-01-01';
-    sessionDate.max='9999-12-31';
-    sessionDate.value=dateFor(draft.week,draft.day,draft.weeks)||'';
-    sessionDate.addEventListener('change',()=>{
-      const date=sessionDate.value;
-      if(sessionDate.validity.badInput||date&&!validDayDate(date)){
-        sessionDate.value=dateFor(draft.week,draft.day,draft.weeks)||'';
-        message('Selecciona una fecha válida.',true);
-        return;
-      }
-      selectedWeek.dayDates??=selectedWeek.days.map(()=>null);
-      selectedWeek.dayDates[draft.day]=date||null;
-      refreshDate();
     });
     const position=field(sessionInfo,'Posición del día','select','wide');
     selectedWeek.days.forEach((_,index)=>option(position,index,'Día '+(index+1)));
