@@ -241,6 +241,11 @@ input[type=text]{width:100%;min-height:2.8rem;border:1px solid #46514a;backgroun
 .review-panel .review-item .toolbar{justify-content:flex-start}
 .review-panel .review-type{color:var(--acc);font-size:.76rem;font-weight:750}
 .review-panel .review-message{white-space:pre-wrap;overflow-wrap:anywhere}
+.coach-agenda .agenda-title{color:var(--ink);font-weight:750;font-size:1.06rem}
+.coach-agenda .agenda-entry{border-top:1px solid var(--line);padding:.65rem 0}
+.coach-agenda .agenda-entry strong{overflow-wrap:anywhere}
+.coach-agenda .agenda-filters{flex-wrap:wrap}
+.coach-agenda .agenda-filters button[aria-pressed=true]{border-color:var(--acc);color:var(--acc)}
 .portal button:disabled { opacity: .48; cursor: default; }
 #portalStatus { color: #d4e2bc; min-height: 1.3em; }
 .portal [data-error] { color: #ffb9ae; }
@@ -1688,6 +1693,7 @@ function validWeeks(weeks, template) {
         week.dayIds.every(id => Number.isInteger(id) && id >= 1 && id <= 7))) &&
       (week.dayDurations === undefined || (Array.isArray(week.dayDurations) &&
         week.dayDurations.length === week.days.length && week.dayDurations.every(target => target === null || validTarget(target)))) &&
+      (week.routineEndDate === undefined || validDayDate(week.routineEndDate)) &&
       (week.dayDates === undefined || (Array.isArray(week.dayDates) &&
         week.dayDates.length === week.days.length && week.dayDates.every(date => date === null || validDayDate(date)))) &&
       week.days.every(day => Array.isArray(day) && day.every(exercise =>
@@ -2030,7 +2036,7 @@ function onlineStore(config) {
       const filters=new URLSearchParams({
         select:'record_key,record_value,changed_at,mutation_id',
         member_id:'eq.'+memberId,
-        or:'(record_key.like.*comentario-sesion:*,record_key.like.*:fecha-socio,and(record_key.like.*sesion-finalizada:*,record_value.like.omitida:*))',
+        or:'(record_key.like.*comentario-sesion:*,record_key.like.*sesion-finalizada:*)',
         record_value:'not.is.null',order:'record_key.asc',limit:'500'
       });
       for(let offset=0;;offset+=500){
@@ -3072,7 +3078,69 @@ function reviewItems(member,routines,records,readLocal){
   return items;
 }
 
-function coachReview(container,account,members){
+function routineAgendaEntry(member,plan,records,readLocal,today=calendarToday()){
+  if(!plan||!validWeeks(plan.weeks,template))return null;
+  const weeks=plan.weeks,prefix=cyclePrefix(plan.cycle_id);
+  const read=key=>records?records.get(prefix+key)?.record_value:readLocal(prefix+key);
+  let total=0,done=0,omitted=0,dated=0,lastDate=null,lastActivity=0;
+  for(const [week,schedule] of weeks.entries()){
+    for(const day of schedule.days.keys()){
+      if(!plannedSession(schedule,day))continue;
+      total++;
+      const date=scheduledDateFor(week,day,weeks,read);
+      if(date){
+        dated++;
+        if(!lastDate||date>lastDate)lastDate=date;
+      }
+      const state=sessionState(week,day,weeks,read);
+      if(state==='terminada'||state==='omitida'){
+        if(state==='terminada')done++;
+        else omitted++;
+        const value=read(finishKey(week,day,weeks)).replace(/^omitida:/,'');
+        lastActivity=Math.max(lastActivity,Date.parse(value)||0);
+      }
+    }
+  }
+  if(!total)return null;
+  const explicit=weeks[0].routineEndDate;
+  const end=explicit?(lastDate&&lastDate>explicit?lastDate:explicit):dated===total?lastDate:null;
+  const daysLeft=end?(Date.parse(end)-Date.parse(today))/86400000:null;
+  const closed=done+omitted===total;
+  const type=done===total?'Rutina finalizada':closed?'Rutina cerrada con sesiones omitidas':
+    daysLeft===null||daysLeft>7?null:daysLeft<0?'Fecha de fin superada':daysLeft===0?'La rutina termina hoy':'Quedan '+daysLeft+(daysLeft===1?' día':' días')+' para el fin previsto';
+  const version=closed?'cierre:'+lastActivity+':'+done+':'+omitted:'fin:'+end;
+  return {member,title:plan.cycle_title||'Rutina actual',cycleId:plan.cycle_id??null,
+    id:member.id+':rutina:'+prefix,version,end,daysLeft,closed,done,omitted,total,type,timestamp:closed?lastActivity:0};
+}
+
+function coachAgenda(container){
+  const panel=element(container,'details',undefined,'panel coach-agenda');
+  element(panel,'summary','Calendario de entrenadora','agenda-title');
+  const filters=element(panel,'div',undefined,'toolbar agenda-filters');
+  const status=element(panel,'p','Cargando fechas…','muted');
+  const list=element(panel,'div');
+  let routines=[],selected='Fechas previstas',failed=0;
+  const variants=['Fechas previstas','Terminadas','Sin fecha'];
+  const buttons=variants.map(label=>button(filters,label,()=>{selected=label;draw();}));
+  function draw(){
+    for(const [index,label] of variants.entries())buttons[index].setAttribute('aria-pressed',String(label===selected));
+    const visible=routines.filter(item=>selected==='Terminadas'?item.closed:selected==='Sin fecha'?!item.closed&&!item.end:!item.closed&&item.end);
+    visible.sort((a,b)=>selected==='Terminadas'?b.timestamp-a.timestamp:selected==='Sin fecha'?a.member.name.localeCompare(b.member.name,'es'):a.end.localeCompare(b.end));
+    const empty={'Fechas previstas':'No hay rutinas en curso con fecha de fin.','Terminadas':'Todavía no hay rutinas terminadas.','Sin fecha':'Todas las rutinas en curso tienen fecha de fin.'};
+    status.textContent=(visible.length?'':empty[selected])+(failed?(visible.length?'':' ')+'Algunas fichas no se pudieron consultar.':'');
+    list.replaceChildren();
+    for(const item of visible){
+      const entry=element(list,'article',undefined,'agenda-entry');
+      element(entry,'strong',item.member.name+' · '+item.title);
+      const date=selected==='Terminadas'?(item.timestamp?completionDateFormat.format(item.timestamp):''):item.end?'Fin previsto · '+dateLabel(item.end):'Añade una fecha de fin en la ficha del socio.';
+      if(date)element(entry,'p',date,'muted');
+      element(entry,'p',[item.type,item.done+' / '+item.total+' sesiones hechas',item.omitted?item.omitted+' omitidas':''].filter(Boolean).join(' · '));
+    }
+  }
+  return (data,errors)=>{routines=data;failed=errors;draw();};
+}
+
+function coachReview(container,account,members,updateAgenda){
   const panel=element(container,'section',undefined,'panel review-panel');
   const header=element(panel,'div',undefined,'toolbar');
   element(header,'h3','Por revisar');
@@ -3090,21 +3158,22 @@ function coachReview(container,account,members){
     for(const item of pending){
       const card=element(list,'article',undefined,'review-item');
       element(card,'div',item.type,'review-type');
-      element(card,'strong',item.member.name+' · '+item.dayName);
-      element(card,'p',[item.block,'Semana '+(item.week+1),item.timestamp?completionDateFormat.format(item.timestamp):''].filter(Boolean).join(' · '),'muted');
+      element(card,'strong',item.member.name+' · '+(item.dayName||item.title));
+      const context=[item.block,item.dayName?'Semana '+(item.week+1):'',item.timestamp?completionDateFormat.format(item.timestamp):''].filter(Boolean);
+      if(context.length)element(card,'p',context.join(' · '),'muted');
       if(item.detail)element(card,'p',item.detail,'review-message');
       const actions=element(card,'div',undefined,'toolbar');
-      button(actions,'Abrir sesión',async()=>{
+      button(actions,item.dayName?'Abrir sesión':'Ver seguimiento',async()=>{
         const [plan,archived,records]=await Promise.all([
           store.plan(item.member.id),store.routineHistory(item.member.id),config.demo?null:store.trainingLog(item.member.id)
         ]);
         if(profile!==account)return;
         const available=[...archived,plan].filter(Boolean);
         if(!available.some(routine=>(routine.cycle_id??null)===item.cycleId&&validWeeks(routine.weeks,template)&&
-          routine.weeks[item.week]?.days.some((_,day)=>dayId(item.week,day,routine.weeks)===item.day&&plannedSession(routine.weeks[item.week],day)))){
+          (!item.dayName||routine.weeks[item.week]?.days.some((_,day)=>dayId(item.week,day,routine.weeks)===item.day&&plannedSession(routine.weeks[item.week],day))))){
           throw new Error('Esa sesión ya no está disponible. Actualiza los avisos.');
         }
-        workout.coachReport(item.member,plan?.weeks,'tracking',records,plan,archived,store,item);
+        workout.coachReport(item.member,plan?.weeks,'tracking',records,plan,archived,store,item.dayName?item:{cycleId:item.cycleId});
       });
       button(actions,'Marcar como revisado',()=>{
         try {localStorage.setItem(seenPrefix+item.id,item.version);}
@@ -3120,17 +3189,24 @@ function coachReview(container,account,members){
     const roster=[...members];
     for(let offset=0;offset<roster.length;offset+=4){
       const batch=await Promise.allSettled(roster.slice(offset,offset+4).map(async member=>{
-        const records=config.demo?null:await store.reviewLog(member.id);
-        if(records&&!records.size)return [];
-        const [plan,archived]=await Promise.all([store.plan(member.id),store.routineHistory(member.id)]);
+        const [plan,records]=await Promise.all([store.plan(member.id),config.demo?null:store.reviewLog(member.id)]);
+        const archived=records&&!records.size?[]:await store.routineHistory(member.id);
         const prefix=programPrefix(store.namespace,member.id);
-        return reviewItems(member,[...archived,plan].filter(Boolean),records,key=>readRecord(prefix,key));
+        const readLocal=key=>readRecord(prefix,key);
+        return {review:reviewItems(member,[...archived,plan].filter(Boolean),records,readLocal),
+          agenda:routineAgendaEntry(member,plan,records,readLocal)};
       }));
       if(profile!==account)return;
       loaded.push(...batch);
     }
     failed=loaded.filter(result=>result.status==='rejected').length;
-    items=loaded.flatMap(result=>result.status==='fulfilled'?result.value:[]).sort((a,b)=>b.timestamp-a.timestamp);
+    const results=loaded.flatMap(result=>result.status==='fulfilled'?[result.value]:[]);
+    const routines=results.map(result=>result.agenda).filter(Boolean);
+    items=[...results.flatMap(result=>result.review),
+      ...routines.filter(item=>item.type).map(item=>({...item,detail:item.closed?
+        item.done+' de '+item.total+' sesiones hechas.':'Fin previsto · '+dateLabel(item.end)}))]
+      .sort((a,b)=>b.timestamp-a.timestamp);
+    updateAgenda(routines,failed);
     draw();
   }
   run(refresh,load);
@@ -3140,6 +3216,7 @@ let coachTemplates=null;
 const emptyTemplateLibrary=()=>({folders:[],templates:[]});
 function templateWeeks(source,start){
   const weeks=structuredClone(source);
+  for(const plan of weeks)delete plan.routineEndDate;
   const dates=weeks.flatMap(plan=>(plan.dayDates||[]).filter(validDayDate));
   const anchor=dates.sort()[0];
   const origin=start?new Date(start+'T00:00:00Z').getTime():null;
@@ -3394,7 +3471,9 @@ async function home() {
     if(profile!==account)return;
     const review=element(content,'div');
     content.insertBefore(review,area);
-    coachReview(review,account,members);
+    const agenda=element(content,'div');
+    content.insertBefore(agenda,area);
+    coachReview(review,account,members,coachAgenda(agenda));
     const library=element(content,'div');
     content.insertBefore(library,area);
     coachTemplates=showTemplateLibrary(library,account,members);
@@ -3562,6 +3641,10 @@ function renderEditor(editor, selector) {
   routineTitle.type='text';
   routineTitle.maxLength=120;
   routineTitle.value=draft.title;
+  const routineEnd=field(routineInfo,'Fecha prevista de fin de rutina','input','wide');
+  routineEnd.type='date';
+  routineEnd.value=draft.weeks[0]?.routineEndDate||'';
+  element(routineInfo,'p','Si dejas este campo vacío, se usa la última fecha cuando todas las sesiones tienen fecha.','muted wide');
   const newCycle=field(routineInfo,'Iniciar rutina nueva y archivar la actual','input','cycle-choice wide');
   newCycle.type='checkbox';
   newCycle.parentElement.hidden=draft.revision===null;
@@ -3591,6 +3674,7 @@ function renderEditor(editor, selector) {
       if (!validWeeks(plan, template) || new Blob([JSON.stringify(plan)]).size > 2000000) throw new Error('El plan importado supera los límites del programa o tiene datos no válidos.');
       if (editing !== draft) return;
       draft.weeks = plan;
+      routineEnd.value='';
       routineTitle.value=file.name.replace(/\.xlsx$/i,'').trim().slice(0,120);
       if(draft.revision!==null)newCycle.checked=true;
       draft.week = 0;
@@ -3618,12 +3702,21 @@ function renderEditor(editor, selector) {
       throw new Error('Escribe los dos tiempos en minutos, del 1 al 1440, con el mínimo igual o inferior al máximo.');
     }
     if (!validWeeks(draft.weeks, template)) throw new Error('Revisa los títulos de los días, los nombres de los ejercicios y el número de series.');
+    if(routineEnd.validity.badInput||routineEnd.value&&!validDayDate(routineEnd.value)){
+      routineEnd.focus();
+      throw new Error('Selecciona una fecha de fin válida.');
+    }
+    const weeks=structuredClone(draft.weeks);
+    if(routineEnd.value)weeks[0].routineEndDate=routineEnd.value;
+    else delete weeks[0].routineEndDate;
     const startsCycle=draft.revision===null||newCycle.checked;
     const archiving=draft.revision!==null&&newCycle.checked;
-    const saved=await store.assign(draft.member.id,structuredClone(draft.weeks),draft.revision,
+    const saved=await store.assign(draft.member.id,weeks,draft.revision,
       {newCycle:startsCycle,title:routineTitle.value.trim()});
     if (editing !== draft) return;
     draft.revision = saved.revision;
+    if(weeks[0].routineEndDate)draft.weeks[0].routineEndDate=weeks[0].routineEndDate;
+    else delete draft.weeks[0].routineEndDate;
     newCycle.parentElement.hidden=false;
     newCycle.checked=false;
     publish.textContent = 'Guardar cambios';
