@@ -1338,7 +1338,7 @@ function renderResume(){
 let shownCalendarWeek=null;
 function renderWorkoutCalendar(){
   const calendar=$('#workoutCalendar'), list=$('#calendarList');
-  const today=calendarToday(),todayWeek=calendarMonday(today);
+  const todayWeek=calendarMonday(calendarToday());
   const dates=new Map();
   for(const [w,plan] of W().entries()){
     plan.dayDates?.forEach((assigned,d)=>{
@@ -1395,24 +1395,20 @@ function renderWorkoutCalendar(){
     button.onclick=()=>openCalendarWorkout(w,d);
     if(!state){
       const actions=el(row,'div','calendar-session-actions');
-      if(date<today){
-        row.classList.add('calendar-do-today');
-        const recover=el(actions,'button','ibtn pri calendar-move','Hacer hoy');
-        recover.type='button';
-        recover.setAttribute('aria-label','Hacer hoy '+namesFor(w)[d]);
-        recover.onclick=()=>{
-          const now=calendarToday();
-          if(!PFX||!dateFor(w,d)||!sessionScheduled(w,d)||sessionState(w,d))return;
-          const current=scheduledDateFor(w,d);
-          if(current>now)return;
-          if(current<now&&!saveWorkoutDate(w,d,now)){
-            toast('No se pudo guardar la nueva fecha.');
-            return;
-          }
-          openCalendarWorkout(w,d);
-          toast('Entreno abierto para hoy');
-        };
-      }
+      row.classList.add('calendar-do-today');
+      const recover=el(actions,'button','ibtn pri calendar-move','Hacer hoy');
+      recover.type='button';
+      recover.setAttribute('aria-label','Hacer hoy '+namesFor(w)[d]);
+      recover.onclick=()=>{
+        if(!PFX||!dateFor(w,d)||!sessionScheduled(w,d)||sessionState(w,d))return;
+        const now=calendarToday(),current=scheduledDateFor(w,d);
+        if(current!==now&&!saveWorkoutDate(w,d,now)){
+          toast('No se pudo guardar la nueva fecha.');
+          return;
+        }
+        openCalendarWorkout(w,d);
+        if(current!==now)toast('Entreno movido a hoy');
+      };
       const move=el(actions,'button','ibtn calendar-move','Mover entreno');
       move.type='button';
       move.setAttribute('aria-label','Mover entreno '+namesFor(w)[d]+' del '+dateLabel(date));
