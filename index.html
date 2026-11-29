@@ -121,6 +121,10 @@ button.m{border:1px solid color-mix(in srgb,var(--acc) 50%,transparent);color:va
 .prev{font-size:.82rem;color:var(--mut);line-height:1.25;overflow-wrap:anywhere}
 .prev-weight{color:var(--ink);font-weight:650}
 .prev-weight,.prev-reps{display:inline-block;max-width:100%}
+.prev-copy{min-height:44px;width:100%;padding:.24rem .1rem;background:transparent;border:1px solid color-mix(in srgb,var(--bk) 40%,var(--line));border-radius:.55rem}
+.prev-copy:disabled{border-color:transparent;cursor:default}
+.prev-copy small{display:block;color:var(--bk);font-size:.66rem;margin-top:.15rem}
+.prev-copy:disabled small{display:none}
 .kg{width:100%;min-height:2.7rem;border:1px solid #46514a;background:#0d0f0e;color:var(--ink);border-radius:.6rem;text-align:center;font:inherit;font-size:1.05rem;font-weight:650}
 .kg::placeholder{color:#5f6b64}.kg[aria-invalid=true]{border-color:var(--bad)}.kg[data-saved=true]{border-color:var(--ok)}
 .series-toggle{position:relative;width:2.75rem;height:2.75rem;margin-inline:auto;display:grid;place-items:center;cursor:pointer}
@@ -1228,20 +1232,31 @@ function setComplete(card,entry,header){
 function chips(box,items,sel,fn){box.replaceChildren();items.forEach((it,i)=>{const b=el(box,'button','chip'+(it.cls?' '+it.cls:''));b.type='button';b.innerHTML=it.html;b.setAttribute('aria-pressed',String(it.id===sel));if(it.theme)b.dataset.theme=it.theme;b.onclick=()=>fn(it.id)})}
 function setRow(list,e,k,name,n){const row=el(list,'div','sr'),prev=previousSeries(week,day,name,n);
   el(row,'span','sn',n);
-  const before=el(row,'span','prev');
+  const before=el(row,prev?'button':'span',prev?'prev prev-copy':'prev');
   if(prev){
+    before.type='button';
     if(prev.kg)el(before,'span','prev-weight',prev.kg+' kg');
     if(prev.kg&&prev.reps)before.append(' ');
     if(prev.reps)el(before,'span','prev-reps',(prev.kg?'× ':'')+prev.reps+' reps');
-    before.title='Registrado en la semana '+(prev.week+1);
+    const source='Registrado en la semana '+(prev.week+1);
+    before.title=source;
+    before.setAttribute('aria-label','Copiar registro anterior de '+name+', serie '+n+'. '+before.textContent+'. '+source);
+    el(before,'small','','Copiar');
   }else{
     before.textContent='—';
     before.title='Sin registro anterior';
   }
   const i=el(row,'input','kg');i.inputMode='decimal';i.autocomplete='off';i.enterKeyHint='done';i.placeholder=prev?.kg||'kg';i.setAttribute('aria-label','Kilos serie '+n+' de '+name);
   i.value=rd('peso-serie:'+k+':'+n)||'';i.dataset.saved=String(i.value!=='');
-  i.oninput=()=>{const v=i.value.trim();if(v&&!/^(?:\d+(?:[.,]\d*)?|[.,]\d+)$/.test(v)){i.setAttribute('aria-invalid','true');return}
-    i.removeAttribute('aria-invalid');sv('peso-serie:'+k+':'+n,v)||toast('No se pudo guardar en este dispositivo');i.dataset.saved=String(v!=='')};
+  i.oninput=()=>{
+    updateCopy();
+    const v=i.value.trim();
+    if(v&&!/^(?:\d+(?:[.,]\d*)?|[.,]\d+)$/.test(v)){i.setAttribute('aria-invalid','true');return false}
+    i.removeAttribute('aria-invalid');
+    if(!sv('peso-serie:'+k+':'+n,v)){toast('No se pudo guardar en este dispositivo');return false}
+    i.dataset.saved=String(v!=='');
+    return true;
+  };
   i.onkeydown=ev=>{if(ev.key==='Enter')i.blur()};
   const actual=el(row,'input','kg reps');
   const repsKey='reps-serie:'+k+':'+n;
@@ -1250,11 +1265,13 @@ function setRow(list,e,k,name,n){const row=el(list,'div','sr'),prev=previousSeri
   actual.value=rd(repsKey)||'';
   actual.dataset.saved=String(actual.value!=='');
   actual.oninput=()=>{
+    updateCopy();
     const v=actual.value.trim();
-    if(v&&!validReps(v)){actual.setAttribute('aria-invalid','true');return}
+    if(v&&!validReps(v)){actual.setAttribute('aria-invalid','true');return false}
     actual.removeAttribute('aria-invalid');
-    if(!sv(repsKey,v)){toast('No se pudieron guardar las repeticiones');return}
+    if(!sv(repsKey,v)){toast('No se pudieron guardar las repeticiones');return false}
     actual.dataset.saved=String(v!=='');
+    return true;
   };
   actual.onkeydown=ev=>{if(ev.key==='Enter')actual.blur()};
   const key='serie-hecha:'+k+':'+n;
@@ -1263,11 +1280,30 @@ function setRow(list,e,k,name,n){const row=el(list,'div','sr'),prev=previousSeri
   const c=el(toggle,'input','chk');c.type='checkbox';c.setAttribute('aria-label','Serie '+n+' hecha');
   const mark=el(toggle,'span','check-mark');mark.setAttribute('aria-hidden','true');
   const skip=el(controls,'button','series-skip');skip.type='button';
+  function updateCopy(){
+    if(prev)before.disabled=c.checked||c.disabled||!((prev.kg&&!i.value.trim())||(prev.reps&&!actual.value.trim()));
+  }
+  if(prev)before.onclick=()=>{
+    if(before.disabled)return;
+    let saved=true;
+    for(const [input,value] of [[i,prev.kg],[actual,prev.reps]]){
+      if(!value||input.value.trim())continue;
+      input.value=value;
+      if(!input.oninput()){
+        input.value='';
+        input.removeAttribute('aria-invalid');
+        saved=false;
+      }
+    }
+    updateCopy();
+    if(saved)toast('Registro anterior copiado');
+  };
   function drawState(){
     const state=seriesState(rd(key));
     const omitted=state==='Omitida';
     c.checked=state==='Hecha';c.disabled=omitted;
     i.disabled=actual.disabled=omitted;
+    updateCopy();
     row.dataset.done=String(c.checked);row.dataset.skipped=String(omitted);
     mark.textContent=omitted?'–':'✓';
     skip.textContent=omitted?'Reactivar':'Omitir';
@@ -1287,7 +1323,7 @@ function setRow(list,e,k,name,n){const row=el(list,'div','sr'),prev=previousSeri
       toast('No se pudo guardar en este dispositivo');
       return;
     }
-    if(c.checked&&!i.value&&prev){i.value=prev;i.oninput()}
+    if(c.checked&&!i.value&&prev?.kg){i.value=prev.kg;i.oninput()}
     drawState();
     if(!event)return;
     progress();
