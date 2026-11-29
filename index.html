@@ -1082,7 +1082,7 @@ let shownCalendarWeek=null;
 function renderWorkoutCalendar(){
   const calendar=$('#workoutCalendar'), list=$('#calendarList');
   const todayWeek=calendarMonday(calendarToday());
-  const dates=new Map([[todayWeek,[]]]);
+  const dates=new Map();
   for(const [w,plan] of W().entries()){
     plan.dayDates?.forEach((assigned,d)=>{
       if(!assigned||!plannedSession(plan,d))return;
@@ -1094,14 +1094,19 @@ function renderWorkoutCalendar(){
   }
   list.replaceChildren();
   calendar.hidden=false;
-  const hasDates=dates.size>1||dates.get(todayWeek).length>0;
+  const hasDates=dates.size>0;
   $('#calendarRange').parentElement.hidden=!hasDates;
   if(!hasDates){
     el(list,'p','calendar-empty','Tu entrenadora aún no ha puesto fecha a las sesiones.');
     return;
   }
   const ordered=[...dates.keys()].sort();
-  if(!dates.has(shownCalendarWeek))shownCalendarWeek=todayWeek;
+  if(!dates.has(shownCalendarWeek)){
+    const selectedDate=scheduledDateFor(week,day);
+    shownCalendarWeek=selectedDate&&plannedSession(W()[week],day)
+      ?calendarMonday(selectedDate)
+      :ordered.find(monday=>monday>=todayWeek)||ordered.at(-1);
+  }
   const current=ordered.indexOf(shownCalendarWeek);
   const monday=new Date(shownCalendarWeek+'T00:00:00Z');
   const sunday=new Date(monday);
@@ -1118,7 +1123,6 @@ function renderWorkoutCalendar(){
   }
   const sessions=dates.get(shownCalendarWeek);
   sessions.sort((a,b)=>a.date.localeCompare(b.date));
-  if(!sessions.length)el(list,'p','calendar-empty','No tienes sesiones con fecha esta semana.');
   for(const {date,w,d} of sessions){
     const row=el(list,'div','calendar-session');
     row.dataset.theme=blockOf(w).theme;
@@ -1129,7 +1133,7 @@ function renderWorkoutCalendar(){
     const text=el(button,'span');
     el(text,'strong','',namesFor(w)[d]);
     const state=sessionState(w,d);
-    const meta=['Semana '+(w+1),state==='terminada'?'Hecha':state==='omitida'?'Omitida':movedDateFor(w,d)?'Reprogramada':''].filter(Boolean);
+    const meta=['Semana '+(w+1),'Día '+dayNumber(w,d),state==='terminada'?'Hecha':state==='omitida'?'Omitida':movedDateFor(w,d)?'Reprogramada':''].filter(Boolean);
     el(text,'small','',meta.join(' · '));
     button.onclick=()=>{
       go(w,d,false);
@@ -1392,6 +1396,8 @@ function render(){
   progress()}
 function go(w,d,scrollToTop=true){
   week=w;day=W()[w].days[d]?d:0;
+  const date=scheduledDateFor(week,day);
+  if(date&&plannedSession(W()[week],day))shownCalendarWeek=calendarMonday(date);
   if(scrollToTop)window.scrollTo({top:0,behavior:'smooth'});
   render();
 }
@@ -1565,6 +1571,7 @@ $('#memberSessions').onclick=()=>showMemberHistory(null,$('#memberSessions'),'se
 window.KukisWorkout={
   template:P0,
   open(profile,weeks,namespace,keepCurrent=false,routine={},archivedLoader=null,videos=null){
+    if(!keepCurrent)shownCalendarWeek=null;
     accountId=profile.id;
     accountNamespace=namespace;
     accountVideos=videos;
