@@ -284,6 +284,16 @@ input[type=text]{width:100%;min-height:2.8rem;border:1px solid #46514a;backgroun
 .coach-agenda .agenda-title{color:var(--ink);font-weight:750;font-size:1.06rem}
 .coach-agenda .agenda-entry{border-top:1px solid var(--line);padding:.65rem 0}
 .coach-agenda .agenda-entry strong{overflow-wrap:anywhere}
+.coach-agenda .agenda-week-nav{margin:.65rem 0}
+.coach-agenda .agenda-week-range{flex:1 1 12rem;font-size:.9rem}
+.coach-agenda .agenda-days{display:grid;gap:.45rem}
+.coach-agenda .agenda-day{display:grid;grid-template-columns:minmax(7rem,1fr) minmax(0,3fr);gap:.65rem;align-items:start;padding:.6rem .7rem;background:var(--card);border:1px solid var(--line);border-radius:.65rem}
+.coach-agenda .agenda-day [aria-current=date]{color:var(--acc);font-weight:750}
+.coach-agenda .agenda-day time{font-size:.84rem;overflow-wrap:anywhere}
+.coach-agenda .agenda-day .agenda-entry:first-child{border-top:0;padding-top:0}
+.coach-agenda .agenda-day p{margin:.15rem 0 .35rem}
+.coach-agenda .agenda-day .agenda-entry:last-child{padding-bottom:0}
+@media(max-width:470px){.coach-agenda .agenda-day{grid-template-columns:minmax(0,1fr);gap:.25rem}}
 .coach-agenda .agenda-filters{flex-wrap:wrap}
 .coach-agenda .agenda-filters button[aria-pressed=true]{border-color:var(--acc);color:var(--acc)}
 .portal button:disabled { opacity: .48; cursor: default; }
@@ -3317,34 +3327,93 @@ function routineAgendaEntry(member,plan,records,readLocal,today=calendarToday())
     id:member.id+':rutina:'+prefix,version,end,daysLeft,closed,done,omitted,total,type,timestamp:closed?lastActivity:0};
 }
 
-function coachAgenda(container){
+function shiftCalendarDate(value,days){
+  const date=new Date(value+'T00:00:00Z');
+  date.setUTCDate(date.getUTCDate()+days);
+  return date.toISOString().slice(0,10);
+}
+
+function coachAgenda(container,openMember){
   const panel=element(container,'details',undefined,'panel coach-agenda');
   element(panel,'summary','Calendario de entrenadora','agenda-title');
   const filters=element(panel,'div',undefined,'toolbar agenda-filters');
+  const navigation=element(panel,'div',undefined,'toolbar agenda-week-nav');
+  const goWeek=offset=>()=>{monday=shiftCalendarDate(monday,offset);draw();};
+  const previous=button(navigation,'‹',goWeek(-7));
+  previous.setAttribute('aria-label','Semana anterior');
+  const range=element(navigation,'strong',undefined,'agenda-week-range');
+  range.setAttribute('aria-live','polite');
+  const next=button(navigation,'›',goWeek(7));
+  next.setAttribute('aria-label','Semana siguiente');
+  button(navigation,'Esta semana',()=>{monday=calendarMonday(calendarToday());draw();});
   const status=element(panel,'p','Cargando fechas…','muted');
+  status.setAttribute('role','status');
   const list=element(panel,'div');
-  let routines=[],selected='Fechas previstas',failed=0;
-  const variants=['Fechas previstas','Terminadas','Sin fecha'];
+  let routines=[],selected='Vista semanal',failed=0,monday=calendarMonday(calendarToday());
+  const variants=['Vista semanal','Terminadas','Sin fecha'];
   const buttons=variants.map(label=>button(filters,label,()=>{selected=label;draw();}));
+  const weekdayLabel=new Intl.DateTimeFormat('es-ES',{weekday:'long',day:'numeric',month:'short',timeZone:'UTC'});
+
+  function entry(parent,item,dateText){
+    const card=element(parent,'article',undefined,'agenda-entry');
+    element(card,'strong',item.member.name+' · '+item.title);
+    if(dateText)element(card,'p',dateText,'muted');
+    element(card,'p',[item.type,item.done+' / '+item.total+' sesiones hechas',item.omitted?item.omitted+' omitidas':''].filter(Boolean).join(' · '));
+    const open=button(card,'Abrir ficha',()=>openMember(item.member));
+    open.setAttribute('aria-label','Abrir ficha de '+item.member.name);
+  }
   function draw(){
-    for(const [index,label] of variants.entries())buttons[index].setAttribute('aria-pressed',String(label===selected));
-    const visible=routines.filter(item=>selected==='Terminadas'?item.closed:selected==='Sin fecha'?!item.closed&&!item.end:!item.closed&&item.end);
-    visible.sort((a,b)=>selected==='Terminadas'?b.timestamp-a.timestamp:selected==='Sin fecha'?a.member.name.localeCompare(b.member.name,'es'):a.end.localeCompare(b.end));
-    const empty={'Fechas previstas':'No hay rutinas en curso con fecha de fin.','Terminadas':'Todavía no hay rutinas terminadas.','Sin fecha':'Todas las rutinas en curso tienen fecha de fin.'};
-    status.textContent=(visible.length?'':empty[selected])+(failed?(visible.length?'':' ')+'Algunas fichas no se pudieron consultar.':'');
+    buttons.forEach((control,index)=>control.setAttribute('aria-pressed',String(variants[index]===selected)));
+    const weekly=selected==='Vista semanal';
+    navigation.hidden=!weekly;
     list.replaceChildren();
-    for(const item of visible){
-      const entry=element(list,'article',undefined,'agenda-entry');
-      element(entry,'strong',item.member.name+' · '+item.title);
-      const date=selected==='Terminadas'?(item.timestamp?completionDateFormat.format(item.timestamp):''):item.end?'Fin previsto · '+dateLabel(item.end):'Añade una fecha de fin en la ficha del socio.';
-      if(date)element(entry,'p',date,'muted');
-      element(entry,'p',[item.type,item.done+' / '+item.total+' sesiones hechas',item.omitted?item.omitted+' omitidas':''].filter(Boolean).join(' · '));
+    let empty='';
+    if(weekly){
+      const sunday=shiftCalendarDate(monday,6),today=calendarToday();
+      range.textContent='Del '+dateLabel(monday)+' al '+dateLabel(sunday);
+      const dated=routines.filter(item=>!item.closed&&item.end).sort((a,b)=>a.end.localeCompare(b.end)||a.member.name.localeCompare(b.member.name,'es'));
+      const byDate=new Map();
+      for(const item of dated){
+        if(!byDate.has(item.end))byDate.set(item.end,[]);
+        byDate.get(item.end).push(item);
+      }
+      const week=element(list,'div',undefined,'agenda-days');
+      for(let offset=0;offset<7;offset++){
+        const date=shiftCalendarDate(monday,offset),day=element(week,'section',undefined,'agenda-day');
+        const time=element(day,'time',weekdayLabel.format(new Date(date+'T00:00:00Z')));
+        time.dateTime=date;
+        if(date===today)time.setAttribute('aria-current','date');
+        const items=byDate.get(date)||[], content=element(day,'div');
+        for(const item of items)entry(content,item,'Fin previsto');
+        if(!items.length)element(content,'p','Sin finales de rutina','muted');
+      }
+      if(!dated.some(item=>item.end>=monday&&item.end<=sunday)){
+        empty='No hay finales de rutina previstos para esta semana.';
+        const upcoming=dated.find(item=>item.end>sunday);
+        if(upcoming)button(list,'Ir al próximo fin · '+dateLabel(upcoming.end),()=>{
+          monday=calendarMonday(upcoming.end);
+          draw();
+          range.tabIndex=-1;
+          range.focus();
+        });
+      }
+    }else{
+      const completed=selected==='Terminadas';
+      const visible=routines.filter(item=>completed?item.closed:!item.closed&&!item.end);
+      visible.sort((a,b)=>completed?b.timestamp-a.timestamp:a.member.name.localeCompare(b.member.name,'es'));
+      if(!visible.length)empty=completed?'Todavía no hay rutinas terminadas.':'Todas las rutinas en curso tienen fecha de fin.';
+      for(const item of visible){
+        const date=completed?(item.timestamp?completionDateFormat.format(item.timestamp):''):'Añade una fecha de fin en la ficha del socio.';
+        entry(list,item,date);
+      }
     }
+    status.textContent=[empty,failed?'Algunas fichas no se pudieron consultar.':''].filter(Boolean).join(' ');
+    status.hidden=!status.textContent;
   }
   return (data,errors)=>{routines=data;failed=errors;draw();};
 }
 
-function coachReview(container,account,members,updateAgenda,updateMemberCards){
+function coachReview(container,account,members,updateAgenda,updateMemberCards,openMember){
   const panel=element(container,'section',undefined,'panel review-panel');
   const header=element(panel,'div',undefined,'toolbar');
   element(header,'h3','Por revisar');
@@ -3379,6 +3448,7 @@ function coachReview(container,account,members,updateAgenda,updateMemberCards){
         }
         workout.coachReport(item.member,plan?.weeks,'tracking',records,plan,archived,store,item.dayName?item:{cycleId:item.cycleId});
       });
+      if(!item.dayName)button(actions,'Abrir ficha',()=>openMember(item.member));
       button(actions,'Marcar como revisado',()=>{
         try {localStorage.setItem(seenPrefix+item.id,item.version);}
         catch {throw new Error('No se pudo guardar la revisión en este navegador.');}
@@ -3922,7 +3992,7 @@ async function home() {
     const agenda=element(content,'div');
     content.insertBefore(agenda,area);
     const cards=coachMemberCards(cardsArea,account,members,openMember);
-    selection.refresh=coachReview(review,account,members,coachAgenda(agenda),cards.update);
+    selection.refresh=coachReview(review,account,members,coachAgenda(agenda,openMember),cards.update,openMember);
     const library=element(content,'div');
     content.insertBefore(library,area);
     coachTemplates=showTemplateLibrary(library,account,members);
