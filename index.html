@@ -44,7 +44,14 @@ main{padding:.9rem 0 8rem}
 .resume-card{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.65rem;padding:.75rem .85rem;margin:0 0 .7rem;border:1px solid var(--line);border-radius:.85rem;background:var(--card)}
 .resume-card strong,.resume-card span{display:block}
 .resume-card span{margin-top:.2rem;color:var(--mut);font-size:.84rem}
-.resume-card button{min-height:2.75rem}
+.resume-card button{min-height:44px}
+.resume-card .resume-info{flex:1 1 13rem;min-width:0;overflow-wrap:anywhere}
+.resume-card strong{font-size:clamp(1.05rem,4.7vw,1.35rem);line-height:1.25}
+.resume-card .resume-actions{display:flex;gap:.4rem;flex-wrap:wrap}
+@media(max-width:430px){.resume-card .resume-actions{width:100%}.resume-actions .pri{flex:1}}
+.coach-shortcuts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.45rem;margin:.7rem 0}
+.coach-shortcuts .ibtn{padding:.3rem .45rem;min-width:0}
+@media(max-width:490px){.coach-shortcuts{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .workout-calendar{background:var(--card);border:1px solid var(--line);border-radius:1rem;padding:.7rem .85rem;margin:0 0 .7rem}
 .workout-calendar>summary{font-size:1rem;color:var(--ink);font-weight:750;justify-content:space-between}
 .workout-calendar>summary::after{content:'▸';color:var(--bk)}
@@ -369,13 +376,16 @@ input[type=text]{width:100%;min-height:2.8rem;border:1px solid #46514a;backgroun
   <button class="ibtn account-profile" id="accountBtn" type="button"><span id="workoutAvatar"></span>Socio</button>
 </div></header>
 <main class="wrap">
+  <section class="resume-card" aria-label="Qué entrenar hoy">
+    <div class="resume-info"><strong id="resumeTitle"></strong><span id="resumeTarget"></span></div>
+    <div class="resume-actions">
+      <button class="ibtn pri" id="resumeButton" type="button">Abrir entreno</button>
+      <button class="ibtn" id="resumeCalendar" type="button">Calendario</button>
+    </div>
+  </section>
   <div class="lbl" id="blockLabel">Bloque</div><nav class="chips" id="blocks" aria-label="Bloques"></nav>
   <div class="lbl">Semana</div><nav class="chips" id="weeks" aria-label="Semanas"></nav>
   <div class="lbl">Día</div><nav class="chips" id="days" aria-label="Días"></nav>
-  <section class="resume-card" aria-label="Siguiente entreno">
-    <div><strong id="resumeTitle"></strong><span id="resumeTarget"></span></div>
-    <button class="ibtn pri" id="resumeButton" type="button">Continuar mi entreno</button>
-  </section>
   <details class="workout-calendar" id="workoutCalendar" open hidden>
     <summary>Calendario de entrenos</summary>
     <p class="calendar-selection" id="calendarSelection"></p>
@@ -1312,30 +1322,50 @@ function rememberSession(w,d){
   }
 }
 function nextSession(lookForRecordedProgress=false){
-  const saved=rd(activeSessionKey);
-  let pending;
-  let recorded;
-  let upcoming;
-  const today=calendarToday();
+  const saved=rd(activeSessionKey),today=calendarToday();
+  let pending,inProgress,todaySession,upcoming;
   for(const [w,plan] of W().entries()){
     for(const d of plan.days.keys()){
       if(!sessionScheduled(w,d)||sessionState(w,d))continue;
-      const location={week:w,day:d,inProgress:false};
-      if(saved===sessionCoordinate(w,d))return {...location,inProgress:true};
-      pending??=location;
       const date=scheduledDateFor(w,d);
-      if(date&&date>=today&&(!upcoming||date<upcoming.date))upcoming={...location,date};
-      if(lookForRecordedProgress&&!recorded&&(sessionRows(w,d,true).length||rd(commentKey(w,d))))recorded={...location,inProgress:true};
+      const started=saved===sessionCoordinate(w,d);
+      const recorded=lookForRecordedProgress&&(sessionRows(w,d,true).length>0||!!rd(commentKey(w,d)));
+      const location={week:w,day:d,date,inProgress:started||recorded};
+      pending??=location;
+      if(started||(recorded&&!inProgress))inProgress=location;
+      if(date===today){
+        if(started)return location;
+        if(!todaySession||recorded)todaySession=location;
+      }else if(date&&date>today&&(!upcoming||date<upcoming.date)){
+        upcoming=location;
+      }
     }
   }
-  return recorded||upcoming||pending;
+  return todaySession||inProgress||upcoming||pending;
 }
 function renderResume(){
-  const next=nextSession();
-  $('#resumeButton').hidden=!next;
-  const date=next&&scheduledDateFor(next.week,next.day);
-  $('#resumeTitle').textContent=next?(next.inProgress?'Entreno en curso':date===calendarToday()?'Entreno de hoy':'Próximo entreno'):'Sin sesiones pendientes';
-  $('#resumeTarget').textContent=next?[date&&dateLabel(date),'Semana '+(next.week+1),namesFor(next.week)[next.day]].filter(Boolean).join(' · '):'Puedes revisar cualquier sesión de tu rutina.';
+  const next=nextSession(),action=$('#resumeButton');
+  action.hidden=!next;
+  if(!next){
+    $('#resumeTitle').textContent='Sin sesiones pendientes';
+    $('#resumeTarget').textContent='Puedes revisar tu rutina en el calendario.';
+    return;
+  }
+  const name=namesFor(next.week)[next.day],today=calendarToday();
+  const phase=blockOf(next.week).name;
+  const context=[phase,'Semana '+(next.week+1),'Día '+dayNumber(next.week,next.day)].filter(Boolean).join(' · ');
+  if(next.inProgress||next.date===today){
+    $('#resumeTitle').textContent=(next.inProgress?'En curso':'Hoy')+' · '+name;
+    $('#resumeTarget').textContent=context;
+    action.textContent=next.inProgress?'Continuar entreno':'Abrir entreno';
+  }else{
+    const future=next.date&&next.date>today;
+    const doneToday=future&&W().some((plan,w)=>plan.days.some((_,d)=>
+      scheduledDateFor(w,d)===today&&sessionState(w,d)==='terminada'));
+    $('#resumeTitle').textContent=doneToday?'Entreno de hoy completado':future?'Hoy no tienes entreno programado':'Entreno pendiente';
+    $('#resumeTarget').textContent=[name,next.date&&dateLabel(next.date),context].filter(Boolean).join(' · ');
+    action.textContent=future?'Ver próximo entreno':'Abrir entreno';
+  }
 }
 let shownCalendarWeek=null;
 function renderWorkoutCalendar(){
@@ -1472,17 +1502,19 @@ function continueSession(){
   const next=nextSession();
   if(!next)return;
   if($('#dlg').open)$('#dlg').close();
-  rememberSession(next.week,next.day);
-  go(next.week,next.day);
-  if(next.inProgress){
-    const pending=document.querySelector('#exercises .sr[data-done="false"]:not([data-skipped="true"])');
-    if(pending){
-      pending.dataset.resume='true';
-      pending.scrollIntoView({behavior:'smooth',block:'center'});
-    }
-  }
+  go(next.week,next.day,false);
+  const target=next.inProgress?$('#exercises .sr[data-done="false"]:not([data-skipped="true"])'):null;
+  if(target)target.dataset.resume='true';
+  (target||$('#hero')).scrollIntoView({behavior:'smooth',block:target?'center':'start'});
+  $('#hero h1').focus({preventScroll:true});
 }
 $('#resumeButton').onclick=continueSession;
+$('#resumeCalendar').onclick=()=>{
+  const calendar=$('#workoutCalendar');
+  calendar.open=true;
+  calendar.scrollIntoView({behavior:'smooth',block:'start'});
+  calendar.querySelector('summary')?.focus({preventScroll:true});
+};
 $('#nextFromSummary').onclick=continueSession;
 
 /* ---------- render ---------- */
@@ -4014,7 +4046,14 @@ function showTemplateLibrary(container,account,members){
     input?.scrollIntoView({block:'center'});
     input?.focus({preventScroll:true});
   }
-  return saveDraft;
+  function openTemplates(){
+    panel.open=true;
+    selectView(false);
+    const label=panel.querySelector('summary');
+    label.focus({preventScroll:true});
+    panel.scrollIntoView({behavior:'smooth',block:'start'});
+  }
+  return {saveDraft,openTemplates};
 }
 
 function coachMemberCards(container,account,members,openMember){
@@ -4110,6 +4149,8 @@ function coachMemberCards(container,account,members,openMember){
 async function home() {
   if (profile.role === 'trainer') {
     screen('Panel de entrenadora');
+    const shortcuts=element(content,'nav',undefined,'coach-shortcuts');
+    shortcuts.setAttribute('aria-label','Accesos del panel de entrenadora');
     const area=element(content,'section',undefined,'panel');
     element(area,'h3','Socios');
     const selection={value:''};
@@ -4126,8 +4167,26 @@ async function home() {
     selection.refresh=coachReview(review,account,members,coachAgenda(agenda,openMember),cards.update,openMember);
     const library=element(content,'div');
     content.insertBefore(library,area);
-    coachTemplates=showTemplateLibrary(library,account,members);
+    const templates=showTemplateLibrary(library,account,members);
+    coachTemplates=templates.saveDraft;
     content.insertBefore(area,review);
+    function jump(section,target){
+      target.tabIndex=-1;
+      target.focus({preventScroll:true});
+      section.scrollIntoView({behavior:'smooth',block:'start'});
+    }
+    for(const [label,action] of [
+      ['Socios',()=>jump(area,area.querySelector('h3'))],
+      ['Plantillas',templates.openTemplates],
+      ['Calendario',()=>{
+        const calendar=agenda.querySelector('details');
+        calendar.open=true;
+        jump(calendar,calendar.querySelector('summary'));
+      }],
+      ['Por revisar',()=>jump(review,review.querySelector('h3'))]
+    ]){
+      button(shortcuts,label,null).onclick=action;
+    }
     async function openMember(member){
       if(selection.value===member.id&&editing?.member.id===member.id){
         editor.querySelector('h3')?.scrollIntoView({block:'start'});
