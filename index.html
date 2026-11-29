@@ -228,6 +228,14 @@ input[type=text]{width:100%;min-height:2.8rem;border:1px solid #46514a;backgroun
 .coach-day .exercise .grid{padding-top:.65rem;border-top:1px solid var(--line)}
 .coach-day .exercise-section{margin-top:1.15rem}
 .portal .muted { color: #a6ad9e; }
+.template-library>summary{color:var(--ink);font-weight:750;font-size:1.06rem}
+.template-library .template-folder,.template-library .template-card{padding:.2rem .45rem;border:1px solid var(--line);border-radius:.55rem;margin:.4rem 0}
+.template-library .template-card summary{color:var(--ink)}
+.template-library label,.template-assignment label{margin-bottom:.45rem}
+.template-assignment{max-height:90dvh;overflow:auto}
+.template-recipients{max-height:35dvh;overflow:auto;margin:.6rem 0}
+.template-recipient{padding:.3rem .5rem;border-bottom:1px solid var(--line)}
+.template-library>div>details>button{margin:.45rem .45rem .45rem 0}
 .review-panel .toolbar{justify-content:space-between}
 .review-panel .review-item{padding:.85rem 0;border-top:1px solid var(--line)}
 .review-panel .review-item .toolbar{justify-content:flex-start}
@@ -2005,6 +2013,18 @@ function onlineStore(config) {
         if(page.length<pageSize)return records;
       }
     },
+    async routineLibrary(coachId) {
+      const [record]=await rest('coach_routine_library?select=library,revision&coach_id=eq.'+id(coachId));
+      return record||null;
+    },
+    async saveRoutineLibrary(coachId,library,revision) {
+      const updating=revision!==null;
+      const query=updating?'?coach_id=eq.'+id(coachId)+'&revision=eq.'+id(revision):'';
+      const records=await rest('coach_routine_library'+query,{method:updating?'PATCH':'POST',
+        body:{coach_id:coachId,library,revision:(revision??0)+1},prefer:'return=representation'});
+      if(records.length)return records[0];
+      throw Object.assign(new Error('La biblioteca cambió. Se ha recargado para que puedas intentarlo de nuevo.'),{status:409});
+    },
     async reviewLog(memberId) {
       const records=new Map();
       const filters=new URLSearchParams({
@@ -2075,6 +2095,14 @@ function demoStore(template, storage, media=localSeriesVideos()) {
   let account;
   return {
     namespace: 'demo',
+    async routineLibrary(coachId) {
+      return JSON.parse(storage.getItem('gym-apolo:demo:library:'+coachId)||'null');
+    },
+    async saveRoutineLibrary(coachId,library,revision) {
+      const next={library,revision:(revision??0)+1};
+      storage.setItem('gym-apolo:demo:library:'+coachId,JSON.stringify(next));
+      return next;
+    },
     get profiles() { return profiles(); },
     addClient(name) {
       if (account?.role !== 'trainer') throw new Error('Solo la entrenadora puede añadir clientes.');
@@ -3108,6 +3136,249 @@ function coachReview(container,account,members){
   run(refresh,load);
 }
 
+let coachTemplates=null;
+const emptyTemplateLibrary=()=>({folders:[],templates:[]});
+function templateWeeks(source,start){
+  const weeks=structuredClone(source);
+  const dates=weeks.flatMap(plan=>(plan.dayDates||[]).filter(validDayDate));
+  const anchor=dates.sort()[0];
+  const origin=start?new Date(start+'T00:00:00Z').getTime():null;
+  const anchorTime=anchor?new Date(anchor+'T00:00:00Z').getTime():0;
+  return weeks.map((plan,week)=>{
+    if(!start){delete plan.dayDates;return plan;}
+    plan.dayDates=plan.days.map((_,day)=>{
+      if(!plannedSession(plan,day))return null;
+      const old=plan.dayDates?.[day];
+      const offset=old&&anchor?(new Date(old+'T00:00:00Z').getTime()-anchorTime)/86400000:week*7+day;
+      const next=new Date(origin+offset*86400000).toISOString().slice(0,10);
+      if(!validDayDate(next))throw new Error('La fecha de inicio deja sesiones fuera del calendario.');
+      return next;
+    });
+    return plan;
+  });
+}
+
+function showTemplateLibrary(container,account,members){
+  const panel=element(container,'details',undefined,'panel template-library');
+  element(panel,'summary','Biblioteca de entrenos');
+  const status=element(panel,'p',undefined,'muted');
+  status.setAttribute('role','status');
+  const body=element(panel,'div');
+  let saved=null,pendingDraft=null,loading=false;
+  async function load(){
+    if(loading)return;
+    loading=true;
+    status.textContent='Cargando plantillas…';
+    try {
+      const record=await store.routineLibrary(account.id);
+      if(profile!==account)return;
+      saved=record||{revision:null,library:emptyTemplateLibrary()};
+      status.textContent='';
+      draw();
+    }catch(error){
+      if(profile===account){
+        status.textContent='No se pudo abrir la biblioteca.';
+        body.replaceChildren();
+        button(body,'Reintentar',load);
+      }
+      throw error;
+    }finally{loading=false;}
+  }
+  panel.addEventListener('toggle',()=>{if(panel.open&&!saved&&!loading)run(panel,load);});
+  async function change(update,feedback){
+    const current=saved, next=structuredClone(current.library);
+    update(next);
+    if(new Blob([JSON.stringify(next)]).size>8000000)throw new Error('La biblioteca supera el espacio disponible.');
+    let record;
+    try {record=await store.saveRoutineLibrary(account.id,next,current.revision);}
+    catch(error){
+      if(error.status===409)await load();
+      throw error;
+    }
+    if(profile!==account)return;
+    saved=record;
+    status.textContent=feedback;
+    draw();
+  }
+  function textField(parent,label,value='',limit=120){
+    const input=field(parent,label,'input');
+    input.type='text';input.value=value;input.maxLength=limit;
+    return input;
+  }
+  function folderPicker(parent,value=''){
+    const input=field(parent,'Carpeta','select');
+    option(input,'','Sin carpeta');
+    for(const folder of saved.library.folders)option(input,folder.id,folder.name);
+    input.value=value;
+    return input;
+  }
+  function draw(){
+    body.replaceChildren();
+    const {folders,templates}=saved.library;
+    const newFolder=element(body,'details');
+    element(newFolder,'summary','Nueva carpeta');
+    const folderName=textField(newFolder,'Nombre de la carpeta','',80);
+    button(newFolder,'Crear carpeta',()=>{
+      const name=folderName.value.trim();
+      if(!name)throw new Error('Escribe un nombre para la carpeta.');
+      if(folders.some(folder=>folder.name.toLowerCase()===name.toLowerCase()))throw new Error('Ya hay una carpeta con ese nombre.');
+      return change(library=>library.folders.push({id:newUuid(),name}),'Carpeta creada.');
+    });
+    const create=element(body,'details',undefined,'template-create');
+    create.open=!!pendingDraft;
+    element(create,'summary',pendingDraft?'Guardar rutina como plantilla':'Importar plantilla desde Excel');
+    const createGrid=element(create,'div',undefined,'grid');
+    const name=textField(createGrid,'Nombre de la plantilla',pendingDraft?.name||'');
+    const folder=folderPicker(createGrid);
+    const file=field(createGrid,'Archivo Excel (.xlsx)','input');file.type='file';file.accept='.xlsx';
+    const duration=field(createGrid,'Semanas si el Excel es lineal','input');duration.type='number';duration.min='1';duration.max='104';
+    file.parentElement.hidden=duration.parentElement.hidden=!!pendingDraft;
+    button(create,'Guardar plantilla',async()=>{
+      const title=name.value.trim();
+      if(!title)throw new Error('Escribe un nombre para la plantilla.');
+      const source=pendingDraft;
+      if(!source&&!file.files[0])throw new Error('Selecciona un archivo Excel.');
+      const weeks=source?.weeks||importPlan(await readWorkbook(file.files[0]),'auto',duration.value);
+      if(!validWeeks(weeks,template)||new Blob([JSON.stringify(weeks)]).size>2000000)throw new Error('Revisa el formato y el tamaño de la rutina.');
+      await change(library=>library.templates.push({id:newUuid(),name:title,folder:folder.value,weeks}),'Plantilla guardada.');
+      if(profile!==account)return;
+      pendingDraft=null;
+      draw();
+    },true);
+    if(pendingDraft)button(create,'Cancelar',()=>{pendingDraft=null;draw();});
+    if(!folders.length&&!templates.length)element(body,'p','Todavía no tienes plantillas guardadas.','muted');
+    for(const group of [...folders,{id:'',name:'Sin carpeta'}]){
+      const entries=templates.filter(item=>item.folder===group.id);
+      if(!group.id&&!entries.length)continue;
+      const section=element(body,'details',undefined,'template-folder');
+      section.open=!!entries.length;
+      element(section,'summary',group.name+' · '+entries.length);
+      if(!entries.length)element(section,'p','Carpeta vacía.','muted');
+      for(const item of entries){
+        const card=element(section,'details',undefined,'template-card');
+        element(card,'summary',item.name+' · '+item.weeks.length+(item.weeks.length===1?' semana':' semanas'));
+        const fields=element(card,'div',undefined,'grid');
+        const name=textField(fields,'Nombre de la plantilla',item.name);
+        const folder=folderPicker(fields,item.folder);
+        const actions=element(card,'div',undefined,'toolbar');
+        function itemDetails(){
+          const label=name.value.trim();
+          if(!label)throw new Error('Escribe un nombre para la plantilla.');
+          return {name:label,folder:folder.value};
+        }
+        button(actions,'Guardar nombre y carpeta',()=>change(library=>{
+          Object.assign(library.templates.find(entry=>entry.id===item.id),itemDetails());
+        },'Plantilla actualizada.'));
+        button(actions,'Duplicar',()=>change(library=>{
+          const edit=itemDetails();
+          library.templates.push({...structuredClone(item),...edit,id:newUuid(),name:(edit.name.slice(0,112)+' · copia')});
+        },'Plantilla duplicada.'));
+        button(actions,'Asignar a varios socios',()=>openBatch(item),true);
+      }
+    }
+  }
+  function openBatch(item){
+    const dialog=element(panel,'dialog',undefined,'template-assignment');
+    const heading=element(dialog,'h2','Asignar a varios socios');
+    heading.id='templateAssignmentTitle';
+    dialog.setAttribute('aria-labelledby',heading.id);
+    element(dialog,'p',item.name);
+    const settings=element(dialog,'div',undefined,'grid');
+    const routineName=textField(settings,'Nombre de la rutina',item.name);
+    const common=field(settings,'Fecha de inicio común','input');common.type='date';
+    element(dialog,'p','Puedes indicar una fecha distinta para cada persona. Si la dejas en blanco, la copia queda sin fechas.','muted');
+    const replace=field(dialog,'Archivar las rutinas activas y asignarles esta','input','cycle-choice');
+    replace.type='checkbox';
+    const roster=element(dialog,'div',undefined,'template-recipients');
+    const recipients=members.map(member=>{
+      const row=element(roster,'div',undefined,'template-recipient');
+      const checkbox=field(row,member.name,'input','cycle-choice');checkbox.type='checkbox';
+      const date=field(row,'Inicio para '+member.name,'input');date.type='date';date.parentElement.hidden=true;
+      checkbox.addEventListener('change',()=>{date.parentElement.hidden=!checkbox.checked;});
+      return {member,checkbox,date};
+    });
+    if(!recipients.length)element(roster,'p','Todavía no tienes socios asignados.');
+    const output=element(dialog,'div');output.setAttribute('aria-live','polite');
+    const actions=element(dialog,'div',undefined,'toolbar');
+    const close=button(actions,'Cerrar',()=>dialog.close());
+    const previewButton=button(actions,'Revisar asignación',preview);
+    const assign=button(actions,'Confirmar asignación',null,true);assign.disabled=true;
+    assign.addEventListener('click',async()=>{await run(assign,apply);assign.disabled=!prepared.length;});
+    let prepared=[];
+    function clearPreview(){
+      prepared=[];
+      assign.disabled=true;
+      output.replaceChildren();
+    }
+    dialog.addEventListener('input',clearPreview);
+    async function preview(){
+      clearPreview();
+      const title=routineName.value.trim();
+      const chosen=recipients.filter(entry=>entry.checkbox.checked);
+      if(!title||!chosen.length)throw new Error('Escribe un nombre y selecciona al menos un socio.');
+      if(![common,...chosen.map(entry=>entry.date)].every(input=>!input.validity.badInput&&(!input.value||validDayDate(input.value)))){
+        throw new Error('Revisa las fechas de inicio.');
+      }
+      const replaceActive=replace.checked;
+      const requested=chosen.map(entry=>({entry,start:entry.date.value||common.value}));
+      const plans=await Promise.all(requested.map(({entry})=>store.plan(entry.member.id)));
+      if(profile!==account||!dialog.open)return;
+      if(title!==routineName.value.trim()||replaceActive!==replace.checked||requested.some(({entry,start})=>!entry.checkbox.checked||start!==(entry.date.value||common.value))||recipients.filter(entry=>entry.checkbox.checked).length!==chosen.length)return;
+      const list=element(output,'ul');
+      requested.forEach(({entry,start},index)=>{
+        const plan=plans[index];
+        const name=entry.member.name;
+        if(plan&&!replaceActive){
+          element(list,'li',name+' · conserva su rutina activa.');
+          return;
+        }
+        const weeks=templateWeeks(item.weeks,start);
+        prepared.push({entry,revision:plan?.revision??null,weeks,title});
+        element(list,'li',[name,start?dateLabel(start):'Sin fecha de inicio',plan?'Se archivará '+(plan.cycle_title||'la rutina actual'):'Primera asignación'].join(' · '));
+      });
+      assign.disabled=!prepared.length;
+    }
+    async function apply(){
+      const queue=prepared;
+      if(!queue.length)return;
+      prepared=[];
+      previewButton.disabled=true;close.disabled=true;
+      const inputs=[...dialog.querySelectorAll('input')];
+      inputs.forEach(input=>{input.disabled=true;});
+      output.replaceChildren();
+      const list=element(output,'ul');
+      try{
+        for(const {entry,revision,weeks,title} of queue){
+          if(profile!==account)return;
+          try {
+            await store.assign(entry.member.id,weeks,revision,{newCycle:true,title});
+            entry.checkbox.checked=false;
+            entry.date.parentElement.hidden=true;
+            element(list,'li',entry.member.name+' · rutina asignada.');
+          }catch(error){
+            element(list,'li',entry.member.name+' · '+error.message);
+          }
+        }
+      }finally{
+        inputs.forEach(input=>{input.disabled=false;});
+        previewButton.disabled=false;close.disabled=false;
+      }
+    }
+    dialog.addEventListener('cancel',event=>{if(close.disabled)event.preventDefault();});
+    dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+    dialog.showModal();
+  }
+  return async (weeks,name)=>{
+    pendingDraft={weeks:structuredClone(weeks),name};
+    panel.open=true;
+    if(!saved)await load();
+    else draw();
+    const input=body.querySelector('.template-create input');
+    input?.scrollIntoView({block:'center'});
+    input?.focus({preventScroll:true});
+  };
+}
+
 async function home() {
   if (profile.role === 'trainer') {
     screen('Panel de entrenadora');
@@ -3124,6 +3395,9 @@ async function home() {
     const review=element(content,'div');
     content.insertBefore(review,area);
     coachReview(review,account,members);
+    const library=element(content,'div');
+    content.insertBefore(library,area);
+    coachTemplates=showTemplateLibrary(library,account,members);
     let selectionVersion=0;
     async function previewMember(member){
       const version=++selectionVersion;
@@ -3367,6 +3641,10 @@ function renderEditor(editor, selector) {
     ]);
     if(editing===draft)workout.coachReport(draft.member,assigned.weeks,kind,records,assigned,archived,store);
   };
+  button(tools,'Guardar como plantilla',()=>{
+    if(!validWeeks(draft.weeks,template))throw new Error('Carga o revisa la rutina antes de guardarla como plantilla.');
+    return coachTemplates(draft.weeks,routineTitle.value.trim());
+  });
   button(tools, 'Seguimiento', () => coachReport('tracking'));
   button(tools, 'Ver progresión', () => coachReport('history'));
   button(tools, 'Recargar ficha', () => {
