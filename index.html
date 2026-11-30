@@ -1368,54 +1368,71 @@ function renderResume(){
   }
 }
 let shownCalendarWeek=null;
-function renderWorkoutCalendar(){
-  const calendar=$('#workoutCalendar'), list=$('#calendarList');
-  const dates=new Map(),selectedSessions=[];
-  for(const [w,plan] of W().entries()){
+function workoutCalendarPages(weeks,getDate){
+  const pages=new Map(),defaults=[],weekDates=[],undated=[];
+  for(const [w,plan] of weeks.entries()){
+    const dates=[],missing=[];
     for(const d of plan.days.keys()){
       if(!plannedSession(plan,d))continue;
-      const date=scheduledDateFor(w,d),session={date,w,d};
-      if(w===week)selectedSessions.push(session);
-      if(!date)continue;
+      const date=getDate(w,d),session={date,w,d};
+      if(!date){missing.push(session);continue;}
       const monday=calendarMonday(date);
-      if(!dates.has(monday))dates.set(monday,[]);
-      dates.get(monday).push(session);
+      if(!pages.has(monday))pages.set(monday,{key:monday,monday,sortTime:Date.parse(monday),sessions:[]});
+      pages.get(monday).sessions.push(session);
+      dates.push(monday);
     }
+    const first=dates.sort()[0];
+    if(first)weekDates.push({week:w,monday:first});
+    defaults[w]=first||'undated:'+w;
+    if(missing.length||!first)undated.push({week:w,first,missing});
   }
+  for(const {week:w,first,missing} of undated){
+    if(first){pages.get(first).sessions.push(...missing);continue;}
+    const closest=weekDates.reduce((near,ref)=>
+      !near||Math.abs(ref.week-w)<Math.abs(near.week-w)?ref:near,null);
+    const sortTime=(closest?Date.parse(closest.monday):0)+(w-(closest?.week??0))*7*86400000;
+    const key=defaults[w];
+    pages.set(key,{key,monday:null,week:w,sortTime,sessions:missing});
+  }
+  const ordered=[...pages.values()].sort((a,b)=>a.sortTime-b.sortTime||a.key.localeCompare(b.key));
+  return {pages,ordered,defaults};
+}
+function renderWorkoutCalendar(){
+  const calendar=$('#workoutCalendar'), list=$('#calendarList');
+  const {pages,ordered,defaults}=workoutCalendarPages(W(),scheduledDateFor);
+  const date=sessionScheduled(week,day)?scheduledDateFor(week,day):null;
+  const selectedKey=date?calendarMonday(date):defaults[week];
+  const page=pages.get(shownCalendarWeek)||pages.get(selectedKey);
   list.replaceChildren();
   calendar.hidden=false;
   const selection=$('#calendarSelection');
-  const selectedDate=selectedSessions.find(session=>session.d===day)?.date;
-  const firstDate=selectedSessions.map(session=>session.date).filter(Boolean).sort()[0];
-  const selectedMonday=selectedDate||firstDate?calendarMonday(selectedDate||firstDate):null;
-  const calendarWeek=dates.has(shownCalendarWeek)?shownCalendarWeek:selectedMonday;
-  const showsSelection=!calendarWeek||calendarWeek===selectedMonday;
-  selection.hidden=!showsSelection;
+  selection.hidden=page.key!==selectedKey;
   selection.textContent=[blockOf(week).name,'Semana '+(week+1),'Día '+dayNumber(week,day)].filter(Boolean).join(' · ');
-  $('#calendarRange').parentElement.hidden=!calendarWeek;
-  let sessions;
-  if(calendarWeek){
-    const ordered=[...dates.keys()].sort();
-    const current=ordered.indexOf(calendarWeek);
-    const monday=new Date(calendarWeek+'T00:00:00Z');
+  const range=$('#calendarRange');
+  range.parentElement.hidden=false;
+  if(page.monday){
+    const monday=new Date(page.monday+'T00:00:00Z');
     const sunday=new Date(monday);
     sunday.setUTCDate(sunday.getUTCDate()+6);
-    $('#calendarRange').textContent='Del '+calendarDateFormat.format(monday)+' al '+calendarDateFormat.format(sunday);
-    for(const [id,offset] of [['#calendarPrev',-1],['#calendarNext',1]]){
-      const button=$(id);
-      button.disabled=!ordered[current+offset];
-      button.onclick=()=>{
-        shownCalendarWeek=ordered[current+offset];
-        renderWorkoutCalendar();
-        if(button.disabled)$('#calendarRange').focus();
-      };
-    }
-    sessions=[...dates.get(calendarWeek)].sort((a,b)=>a.date.localeCompare(b.date));
-    if(showsSelection)sessions.push(...selectedSessions.filter(session=>!session.date));
+    range.textContent='Del '+calendarDateFormat.format(monday)+' al '+calendarDateFormat.format(sunday);
   }else{
-    el(list,'p','calendar-empty',selectedSessions.length?'Esta semana aún no tiene fechas asignadas.':'Esta semana no tiene sesiones previstas.');
-    sessions=selectedSessions;
+    range.textContent=['Semana '+(page.week+1),blockOf(page.week).name].filter(Boolean).join(' · ');
+    el(list,'p','calendar-empty',page.sessions.length?'Esta semana aún no tiene fechas asignadas.':'Esta semana no tiene sesiones previstas.');
   }
+  const current=ordered.indexOf(page);
+  for(const [id,offset] of [['#calendarPrev',-1],['#calendarNext',1]]){
+    const button=$(id),next=ordered[current+offset];
+    button.disabled=!next;
+    button.onclick=next?()=>{
+      shownCalendarWeek=next.key;
+      renderWorkoutCalendar();
+      if(button.disabled)range.focus();
+    }:null;
+  }
+  const sessions=[...page.sessions].sort((a,b)=>{
+    if(!a.date||!b.date)return Number(!a.date)-Number(!b.date);
+    return a.date.localeCompare(b.date);
+  });
   for(const {date,w,d} of sessions){
     const row=el(list,'div','calendar-session');
     row.dataset.theme=blockOf(w).theme;
@@ -1427,7 +1444,7 @@ function renderWorkoutCalendar(){
     const text=el(button,'span');
     el(text,'strong','',namesFor(w)[d]);
     const state=sessionState(w,d);
-    const meta=['Semana '+(w+1),'Día '+dayNumber(w,d),state==='terminada'?'Hecha':state==='omitida'?'Omitida':movedDateFor(w,d)?'Reprogramada':''].filter(Boolean);
+    const meta=[blockOf(w).name,'Semana '+(w+1),'Día '+dayNumber(w,d),state==='terminada'?'Hecha':state==='omitida'?'Omitida':movedDateFor(w,d)?'Reprogramada':''].filter(Boolean);
     el(text,'small','',meta.join(' · '));
     button.onclick=()=>openCalendarWorkout(w,d);
     if(date&&!state){
@@ -3557,6 +3574,7 @@ function coachReview(container,account,members,updateAgenda,updateMemberCards,op
 
 let coachTemplates=null,openCoachFolder=null;
 const emptyTemplateLibrary=()=>({folders:[],templates:[]});
+const weekdays=['Lunes','Martes','Miércoles','Jueves','Viernes','Sábado','Domingo'];
 function scheduledTemplateDays(weeks){
   const days=new Map();
   for(const [w,plan] of weeks.entries()){
@@ -3567,6 +3585,128 @@ function scheduledTemplateDays(weeks){
     }
   }
   return [...days.values()].sort((a,b)=>a.id-b.id);
+}
+
+function undatedSessions(weeks){
+  return weeks.flatMap((plan,week)=>plan.days.flatMap((_,day)=>
+    plannedSession(plan,day)&&!dateFor(week,day,weeks)?[{week,day}]:[]));
+}
+
+function suggestRoutineDates(weeks,missing,referenceWeek,referenceDate,pattern){
+  if(!validDayDate(referenceDate))throw new Error('Elige una fecha de referencia válida.');
+  const monday=Date.parse(calendarMonday(referenceDate));
+  const dayMs=86400000;
+  return missing.map(({week,day})=>{
+    const offset=(week-referenceWeek)*7+pattern.get(dayId(week,day,weeks));
+    const date=new Date(monday+offset*dayMs).toISOString().slice(0,10);
+    if(!validDayDate(date))throw new Error('La fecha de referencia deja sesiones fuera del calendario.');
+    return {week,day,date};
+  });
+}
+
+function openCompleteDates(panel,weeks,apply){
+  const missing=undatedSessions(weeks);
+  if(!missing.length){
+    message('Todas las sesiones de la rutina ya tienen fecha.');
+    return;
+  }
+
+  const dialog=element(panel,'dialog',undefined,'template-assignment');
+  const heading=element(dialog,'h2','Completar fechas');
+  heading.id='completeDatesTitle';
+  dialog.setAttribute('aria-labelledby',heading.id);
+  element(dialog,'p','Elige una semana de referencia y los días habituales de entreno. Las fechas que ya tiene la rutina se conservan.','muted');
+  const settings=element(dialog,'div',undefined,'grid');
+  const referenceWeek=field(settings,'Semana de referencia','select');
+  const referenceDate=field(settings,'Una fecha de esa semana','input');
+  referenceDate.type='date';
+  referenceDate.min='1000-01-01';
+  referenceDate.max='9999-12-31';
+
+  const knownWeekdays=new Map();
+  const knownDates=weeks.map((plan,week)=>{
+    const title=['Semana '+(week+1),planBlock(plan,template.blocks).name].filter(Boolean).join(' · ');
+    option(referenceWeek,week,title);
+    const dates=[];
+    for(const day of plan.days.keys()){
+      const date=dateFor(week,day,weeks);
+      if(!date||!plannedSession(plan,day))continue;
+      dates.push(date);
+      const id=dayId(week,day,weeks);
+      if(!knownWeekdays.has(id))knownWeekdays.set(id,Array(7).fill(0));
+      knownWeekdays.get(id)[(new Date(date+'T00:00:00Z').getUTCDay()+6)%7]++;
+    }
+    return dates.sort()[0];
+  });
+  referenceWeek.value=String(Math.max(0,knownDates.findIndex(Boolean)));
+  referenceDate.value=knownDates[Number(referenceWeek.value)]||'';
+
+  const patterns=element(dialog,'div',undefined,'template-date-grid');
+  const missingIds=new Set(missing.map(({week,day})=>dayId(week,day,weeks)));
+  const choices=scheduledTemplateDays(weeks).flatMap(({id,name},index)=>{
+    if(!missingIds.has(id))return [];
+    const input=field(patterns,['Día '+id,name].filter(Boolean).join(' · '),'select');
+    weekdays.forEach((weekday,offset)=>option(input,offset,weekday));
+    const counts=knownWeekdays.get(id);
+    input.value=String(counts?counts.indexOf(Math.max(...counts)):index);
+    return [{id,input}];
+  });
+  const feedback=element(dialog,'p',undefined,'template-assignment-status');
+  feedback.setAttribute('role','status');
+  const output=element(dialog,'div');
+  const actions=element(dialog,'div',undefined,'toolbar');
+  button(actions,'Cancelar',()=>dialog.close());
+  button(actions,'Revisar fechas',review);
+  const confirm=button(actions,'Aplicar fechas',null,true);
+  confirm.disabled=true;
+  let proposed=[];
+
+  function resetPreview(){
+    proposed=[];
+    confirm.disabled=true;
+    output.replaceChildren();
+    feedback.textContent='';
+    feedback.removeAttribute('data-error');
+  }
+  referenceWeek.addEventListener('change',()=>{
+    referenceDate.value=knownDates[Number(referenceWeek.value)]||'';
+    resetPreview();
+  });
+  referenceDate.addEventListener('input',resetPreview);
+  referenceDate.addEventListener('change',resetPreview);
+  for(const {input} of choices)input.addEventListener('change',resetPreview);
+
+  function review(){
+    resetPreview();
+    try{
+      const pattern=new Map(choices.map(({id,input})=>[id,Number(input.value)]));
+      proposed=suggestRoutineDates(weeks,missing,Number(referenceWeek.value),referenceDate.value,pattern);
+      const groups=new Map();
+      for(const {week,day,date} of proposed){
+        if(!groups.has(week)){
+          const dates=element(output,'details',undefined,'template-schedule');
+          const block=planBlock(weeks[week],template.blocks);
+          element(dates,'summary',['Semana '+(week+1),block.name].filter(Boolean).join(' · '));
+          dates.open=groups.size===0;
+          groups.set(week,element(dates,'ul'));
+        }
+        const name=(weeks[week].dayNames||template.dayNames)[day];
+        element(groups.get(week),'li',[dateLabel(date),'Día '+dayNumber(week,day,weeks),name].filter(Boolean).join(' · '));
+      }
+      feedback.textContent=proposed.length+(proposed.length===1?' sesión recibirá fecha.':' sesiones recibirán fecha.');
+      confirm.disabled=false;
+    }catch(error){
+      feedback.textContent=error.message;
+      feedback.setAttribute('data-error','');
+    }
+  }
+  confirm.addEventListener('click',()=>{
+    if(!proposed.length)return;
+    apply(proposed);
+    dialog.close();
+  });
+  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+  dialog.showModal();
 }
 
 function templateWeeks(source,start,weekdays=null){
@@ -3884,7 +4024,6 @@ function showTemplateLibrary(container,account,members){
     element(schedule,'p','Elige el día de la semana para cada sesión. Si algún día cae antes de la fecha de inicio, el bloque comienza la semana siguiente.','muted');
     const patterns=element(schedule,'div',undefined,'grid');
     patterns.hidden=true;
-    const weekdays=['Lunes','Martes','Miércoles','Jueves','Viernes','Sábado','Domingo'];
     const dayChoices=scheduledTemplateDays(item.weeks).map(({id,name},index)=>{
       const input=field(patterns,'Día '+id+' · '+name,'select');
       weekdays.forEach((day,offset)=>option(input,offset,day));
@@ -4417,12 +4556,27 @@ function renderEditor(editor, selector) {
     else delete draft.weeks[0].routineEndDate;
     newCycle.parentElement.hidden=false;
     newCycle.checked=false;
+    updateDatesButton();
     publish.textContent = 'Guardar cambios';
     hint.textContent = 'Rutina asignada.';
     selector.refresh?.();
     message(archiving?'Rutina nueva asignada. La anterior queda en el historial.':'Rutina guardada para '+draft.member.name+'.');
   }, true);
   publish.disabled = !draft.weeks.length;
+  const completeDates=button(tools,'Completar fechas',()=>openCompleteDates(panel,draft.weeks,proposed=>{
+    for(const {week,day,date} of proposed){
+      const plan=draft.weeks[week];
+      plan.dayDates??=plan.days.map(()=>null);
+      plan.dayDates[day]??=date;
+    }
+    drawSession();
+    message('Fechas añadidas al borrador. Pulsa «Guardar cambios» para publicarlas en el calendario del socio.');
+  }));
+  function updateDatesButton(){
+    completeDates.hidden=draft.revision===null||newCycle.checked;
+  }
+  newCycle.addEventListener('change',updateDatesButton);
+  updateDatesButton();
   const coachReport = async kind => {
     const assigned=await store.plan(draft.member.id);
     if(editing!==draft)return;
@@ -4464,6 +4618,7 @@ function renderEditor(editor, selector) {
     return card;
   }
   function drawSession() {
+    updateDatesButton();
     const selectedWeek=draft.weeks[draft.week];
     program.hidden=!selectedWeek;
     exercises.replaceChildren();
