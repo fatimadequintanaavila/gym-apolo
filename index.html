@@ -3739,7 +3739,35 @@ function templateWeeks(source,start,weekdays=null){
   });
 }
 
-function prepareAppendedBlock(current,source,name,start,lastDate){
+function usualTrainingDays(current,days){
+  const counts=new Map(days.map(({id})=>[id,new Map()]));
+  const recent=current.map((week,index)=>({week,index}))
+    .filter(({week})=>week.dayDates?.some(validDayDate)).slice(-4).reverse();
+  for(const {week,index} of recent){
+    for(const [day,date] of week.dayDates.entries()){
+      const found=counts.get(dayId(index,day,current));
+      if(!validDayDate(date)||!found||!plannedSession(week,day))continue;
+      const weekday=(new Date(date+'T00:00:00Z').getUTCDay()+6)%7;
+      found.set(weekday,(found.get(weekday)||0)+1);
+    }
+  }
+  const pattern=new Map();
+  for(const [id,found] of counts){
+    const preferred=[...found].sort((a,b)=>b[1]-a[1])[0];
+    if(preferred)pattern.set(id,preferred[0]);
+  }
+  const used=new Set(pattern.values());
+  days.forEach(({id},index)=>{
+    if(pattern.has(id))return;
+    const choices=weekdays.map((_,offset)=>(index+offset)%7);
+    const weekday=choices.find(day=>!used.has(day));
+    used.add(weekday);
+    pattern.set(id,weekday);
+  });
+  return pattern;
+}
+
+function prepareAppendedBlock(current,source,name,start,lastDate,pattern){
   if(!name.trim())throw new Error('Escribe un nombre para el bloque.');
   if(!validDayDate(start))throw new Error('Elige una fecha válida de inicio.');
   if(lastDate&&start<=lastDate)throw new Error('El bloque debe comenzar después de la última sesión prevista, el '+dateLabel(lastDate)+'.');
@@ -3754,7 +3782,7 @@ function prepareAppendedBlock(current,source,name,start,lastDate){
   const numbers=Array.from({length:104},(_,i)=>i+1).filter(number=>!used.has(number));
   const number=numbers.find(number=>(number-1)%colors===theme-1)??numbers[0];
   const undated=source.map(({dayDates,...week})=>week);
-  const weeks=templateWeeks(undated,start).map(week=>({
+  const weeks=templateWeeks(undated,start,pattern).map(week=>({
     ...week,number,block:label,dayNames:week.dayNames||[...template.dayNames]
   }));
   const routine=[...current,...weeks];
@@ -3796,7 +3824,11 @@ async function openAppendBlock(panel,current,apply){
     const nextMonday=shiftCalendarDate(calendarMonday(lastDate),7);
     if(validDayDate(nextMonday))start.value=nextMonday;
   }
-  element(dialog,'p','Las sesiones de cada semana se programan en días consecutivos desde la fecha elegida.','muted');
+  const schedule=element(dialog,'fieldset');
+  schedule.hidden=true;
+  element(schedule,'legend','Días de entreno');
+  const daysGrid=element(schedule,'div',undefined,'template-date-grid');
+  element(schedule,'p','Puedes cambiar los días sugeridos. Si la fecha de inicio deja fuera alguna sesión, el bloque empieza la semana siguiente.','muted');
   const status=element(dialog,'p',undefined,'template-assignment-status');
   status.setAttribute('role','status');
   const output=element(dialog,'div');
@@ -3804,7 +3836,7 @@ async function openAppendBlock(panel,current,apply){
   button(actions,'Cancelar',()=>dialog.close());
   button(actions,'Revisar bloque',review);
   const confirm=button(actions,'Aplicar bloque',null,true);
-  let templates=[],groups=[],prepared=null,excelRequest=0,loadingExcel=false;
+  let templates=[],groups=[],dayChoices=[],prepared=null,excelRequest=0,loadingExcel=false;
   function clearPreview(){
     prepared=null;
     confirm.disabled=true;
@@ -3817,7 +3849,19 @@ async function openAppendBlock(panel,current,apply){
     status.setAttribute('data-error','');
   }
   function selectBlock(){
-    name.value=groups[Number(block.value)]?.name.slice(0,120)||'';
+    const group=groups[Number(block.value)];
+    name.value=group?.name.slice(0,120)||'';
+    const days=group?scheduledTemplateDays(group.weeks):[];
+    const suggested=usualTrainingDays(current,days);
+    schedule.hidden=!days.length;
+    daysGrid.replaceChildren();
+    dayChoices=days.map(({id,name})=>{
+      const input=field(daysGrid,['Día '+id,name].filter(Boolean).join(' · '),'select');
+      weekdays.forEach((weekday,offset)=>option(input,offset,weekday));
+      input.value=String(suggested.get(id));
+      input.addEventListener('change',clearPreview);
+      return {id,input};
+    });
     clearPreview();
   }
   function selectProgram(weeks,label){
@@ -3876,7 +3920,8 @@ async function openAppendBlock(panel,current,apply){
       if(origin.value==='excel'&&loadingExcel)throw new Error('Espera a que termine de leerse el Excel.');
       const group=groups[Number(block.value)];
       if(!group)throw new Error(origin.value==='excel'?'Pulsa «Leer Excel» para cargar el bloque.':'Elige una plantilla guardada.');
-      prepared=prepareAppendedBlock(current,group.weeks,name.value,start.value,lastDate);
+      const pattern=new Map(dayChoices.map(({id,input})=>[id,Number(input.value)]));
+      prepared=prepareAppendedBlock(current,group.weeks,name.value,start.value,lastDate,pattern);
       const list=element(output,'ul');
       let sessionCount=0;
       for(const [index,week] of prepared.entries()){
