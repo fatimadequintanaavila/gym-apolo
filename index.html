@@ -3739,6 +3739,185 @@ function templateWeeks(source,start,weekdays=null){
   });
 }
 
+function prepareAppendedBlock(current,source,name,start,lastDate){
+  if(!name.trim())throw new Error('Escribe un nombre para el bloque.');
+  if(!validDayDate(start))throw new Error('Elige una fecha válida de inicio.');
+  if(lastDate&&start<=lastDate)throw new Error('El bloque debe comenzar después de la última sesión prevista, el '+dateLabel(lastDate)+'.');
+  if(current.length+source.length>104)throw new Error('La rutina puede tener como máximo 104 semanas.');
+  const label=name.trim();
+  const normalized=label.toLocaleLowerCase('es').normalize('NFD').replace(/\p{M}/gu,'');
+  const namedTheme=['acumulacion','intensificacion','fatiga','descarga'].findIndex(phase=>normalized.startsWith(phase));
+  const colors=template.blocks.length;
+  const theme=normalized.startsWith('deload')?4:namedTheme>=0?namedTheme+1:
+    (Math.max(source[0].number,1)-1)%colors+1;
+  const used=new Set(current.map(week=>week.number));
+  const numbers=Array.from({length:104},(_,i)=>i+1).filter(number=>!used.has(number));
+  const number=numbers.find(number=>(number-1)%colors===theme-1)??numbers[0];
+  const undated=source.map(({dayDates,...week})=>week);
+  const weeks=templateWeeks(undated,start).map(week=>({
+    ...week,number,block:label,dayNames:week.dayNames||[...template.dayNames]
+  }));
+  const routine=[...current,...weeks];
+  if(!validWeeks(routine,template)||new Blob([JSON.stringify(routine)]).size>2000000){
+    throw new Error('La rutina ampliada supera los límites del programa o contiene datos no válidos.');
+  }
+  if(!weeks.some(week=>week.dayDates.some(Boolean)))throw new Error('El bloque no tiene sesiones previstas.');
+  return weeks;
+}
+
+async function openAppendBlock(panel,current,apply){
+  const account=profile;
+  const dialog=element(panel,'dialog',undefined,'template-assignment');
+  const heading=element(dialog,'h2','Añadir bloque');
+  heading.id='appendBlockTitle';
+  dialog.setAttribute('aria-labelledby',heading.id);
+  element(dialog,'p','El bloque se añadirá después de la semana '+current.length+'.','muted');
+  const settings=element(dialog,'div',undefined,'grid');
+  const origin=field(settings,'Origen del bloque','select');
+  option(origin,'template','Plantilla guardada');
+  option(origin,'excel','Excel');
+  const picker=field(settings,'Plantilla','select');
+  option(picker,'','Cargando plantillas…');
+  const excel=element(dialog,'div',undefined,'grid');
+  excel.hidden=true;
+  const file=field(excel,'Archivo Excel (.xlsx)','input');
+  file.type='file';file.accept='.xlsx';
+  const duration=field(excel,'Semanas si el Excel es lineal','input');
+  duration.type='number';duration.min='1';duration.max='104';
+  const loadExcel=button(excel,'Leer Excel',readExcel);
+  const blockSettings=element(dialog,'div',undefined,'grid');
+  const block=field(blockSettings,'Bloque del programa','select');
+  const name=field(blockSettings,'Nombre del bloque','input');
+  name.maxLength=120;
+  const start=field(blockSettings,'Fecha de inicio','input');
+  start.type='date';start.min='1000-01-01';start.max='9999-12-31';
+  const lastDate=current.flatMap(week=>(week.dayDates||[]).filter(Boolean)).sort().at(-1);
+  if(lastDate){
+    const nextMonday=shiftCalendarDate(calendarMonday(lastDate),7);
+    if(validDayDate(nextMonday))start.value=nextMonday;
+  }
+  element(dialog,'p','Las sesiones de cada semana se programan en días consecutivos desde la fecha elegida.','muted');
+  const status=element(dialog,'p',undefined,'template-assignment-status');
+  status.setAttribute('role','status');
+  const output=element(dialog,'div');
+  const actions=element(dialog,'div',undefined,'toolbar');
+  button(actions,'Cancelar',()=>dialog.close());
+  button(actions,'Revisar bloque',review);
+  const confirm=button(actions,'Aplicar bloque',null,true);
+  let templates=[],groups=[],prepared=null,excelRequest=0,loadingExcel=false;
+  function clearPreview(){
+    prepared=null;
+    confirm.disabled=true;
+    status.textContent='';
+    status.removeAttribute('data-error');
+    output.replaceChildren();
+  }
+  function fail(error){
+    status.textContent=error.message;
+    status.setAttribute('data-error','');
+  }
+  function selectBlock(){
+    name.value=groups[Number(block.value)]?.name.slice(0,120)||'';
+    clearPreview();
+  }
+  function selectProgram(weeks,label){
+    const byNumber=new Map();
+    for(const week of weeks){
+      if(!byNumber.has(week.number)){
+        byNumber.set(week.number,{name:planBlock(week,template.blocks).name||label,weeks:[]});
+      }
+      byNumber.get(week.number).weeks.push(week);
+    }
+    groups=[...byNumber.values()];
+    block.replaceChildren();
+    groups.forEach((group,index)=>option(block,index,group.name+' · '+group.weeks.length+' sem.'));
+    block.parentElement.hidden=groups.length<2;
+    selectBlock();
+  }
+  function selectTemplate(){
+    const item=templates.find(item=>item.id===picker.value);
+    selectProgram(item?.weeks||[],item?.name||'');
+  }
+  function changeSource(){
+    excelRequest++;
+    const isExcel=origin.value==='excel';
+    excel.hidden=!isExcel;
+    picker.parentElement.hidden=isExcel;
+    if(isExcel)selectProgram([],'');
+    else selectTemplate();
+  }
+  for(const input of [file,duration])input.addEventListener('input',()=>{
+    excelRequest++;
+    selectProgram([],'');
+  });
+  origin.addEventListener('change',changeSource);
+  picker.addEventListener('change',selectTemplate);
+  block.addEventListener('change',selectBlock);
+  name.addEventListener('input',clearPreview);
+  start.addEventListener('input',clearPreview);
+  async function readExcel(){
+    const chosen=file.files[0];
+    clearPreview();
+    if(!chosen){fail(new Error('Elige un archivo .xlsx.'));return;}
+    const request=++excelRequest;
+    loadingExcel=true;
+    try{
+      const length=duration.value;
+      const weeks=importPlan(await readWorkbook(chosen),'auto',length);
+      if(request!==excelRequest||!dialog.open)return;
+      if(!validWeeks(weeks,template))throw new Error('El Excel contiene datos de entrenamiento no válidos.');
+      selectProgram(weeks,chosen.name.replace(/\.xlsx$/i,''));
+    }catch(error){if(request===excelRequest&&dialog.open)fail(error);}
+    finally{loadingExcel=false;}
+  }
+  function review(){
+    clearPreview();
+    try{
+      if(origin.value==='excel'&&loadingExcel)throw new Error('Espera a que termine de leerse el Excel.');
+      const group=groups[Number(block.value)];
+      if(!group)throw new Error(origin.value==='excel'?'Pulsa «Leer Excel» para cargar el bloque.':'Elige una plantilla guardada.');
+      prepared=prepareAppendedBlock(current,group.weeks,name.value,start.value,lastDate);
+      const list=element(output,'ul');
+      let sessionCount=0;
+      for(const [index,week] of prepared.entries()){
+        const group=element(list,'li','Semana '+(current.length+index+1)+' · '+week.block);
+        const sessions=element(group,'ul');
+        for(const [day,date] of week.dayDates.entries()){
+          if(!date)continue;
+          sessionCount++;
+          element(sessions,'li',dateLabel(date)+' · '+week.dayNames[day]);
+        }
+      }
+      status.textContent=sessionCount+(sessionCount===1?' sesión nueva.':' sesiones nuevas.');
+      confirm.disabled=false;
+    }catch(error){fail(error);}
+  }
+  confirm.addEventListener('click',()=>{
+    if(!prepared)return;
+    try{apply(prepared);dialog.close();}
+    catch(error){fail(error);}
+  });
+  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+  changeSource();
+  dialog.showModal();
+  try{
+    const record=await store.routineLibrary(account.id);
+    if(profile!==account||!dialog.open)return;
+    const library=record?.library;
+    templates=(library?.templates||[]).filter(item=>validWeeks(item.weeks,template));
+    picker.replaceChildren();
+    option(picker,'',templates.length?'Elige una plantilla':'No hay plantillas guardadas');
+    for(const item of templates){
+      const folder=library.folders?.find(folder=>folder.id===item.folder)?.name;
+      option(picker,item.id,[folder,item.name].filter(Boolean).join(' · '));
+    }
+  }catch{
+    if(!dialog.open)return;
+    picker.replaceChildren();
+    option(picker,'','Biblioteca no disponible. Puedes usar un Excel.');
+  }
+}
+
 function showTemplateLibrary(container,account,members){
   const panel=element(container,'details',undefined,'panel template-library');
   element(panel,'summary','Biblioteca de entrenos');
@@ -4572,8 +4751,20 @@ function renderEditor(editor, selector) {
     drawSession();
     message('Fechas añadidas al borrador. Pulsa «Guardar cambios» para publicarlas en el calendario del socio.');
   }));
+  const appendBlock=button(tools,'Añadir bloque',()=>{
+    const current=draft.weeks;
+    return openAppendBlock(panel,current,weeks=>{
+      if(editing!==draft||draft.weeks!==current||newCycle.checked)throw new Error('La rutina ha cambiado. Abre de nuevo «Añadir bloque».');
+      draft.weeks=[...current,...weeks];
+      draft.week=current.length;
+      draft.day=0;
+      drawSession();
+      message('Bloque añadido al borrador. Pulsa «Guardar cambios» para publicarlo en la misma rutina.');
+    });
+  });
   function updateDatesButton(){
     completeDates.hidden=draft.revision===null||newCycle.checked;
+    appendBlock.hidden=completeDates.hidden;
   }
   newCycle.addEventListener('change',updateDatesButton);
   updateDatesButton();
