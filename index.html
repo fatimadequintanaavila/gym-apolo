@@ -160,6 +160,7 @@ details summary{cursor:pointer;color:var(--mut);font-size:.86rem;font-weight:650
 textarea{width:100%;min-height:4rem;border:1px solid #46514a;background:#0d0f0e;color:var(--ink);border-radius:.6rem;padding:.55rem;font:inherit;font-size:1rem}
 .fin{position:fixed;left:0;right:0;bottom:0;padding:.7rem .75rem max(.7rem,env(safe-area-inset-bottom));background:linear-gradient(transparent,var(--bg) 35%);z-index:5}
 .fin .wrap{display:flex;gap:.5rem}.fin .ibtn{flex:1;min-height:3.1rem;font-size:1rem}
+#workout[data-entry-keyboard] .fin,#workout[data-entry-keyboard] #timer{visibility:hidden}
 #timer{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(4.7rem + max(.7rem,env(safe-area-inset-bottom)));z-index:6;display:none;align-items:center;gap:.7rem;background:var(--acc);color:#10140c;border-radius:999px;padding:.35rem .5rem .35rem 1.1rem;box-shadow:0 8px 30px #000a;font-weight:750}
 #timer.on{display:flex}#timer.end{background:var(--bad);color:#fff}
 #timer output{font-size:1.4rem;min-width:3.4rem}#timer button{border:0;background:#0000001f;color:inherit;border-radius:999px;min-height:2.5rem;padding:0 .8rem;font-weight:700}
@@ -1732,6 +1733,28 @@ function go(w,d,scrollToTop=true){
   if(scrollToTop)window.scrollTo({top:0,behavior:'smooth'});
   render();
 }
+
+/* ---------- teclado al registrar una serie ---------- */
+const workoutScreen=$('#workout');
+const touchInput=window.matchMedia('(any-pointer: coarse)');
+const entryViewport=window.visualViewport;
+let entryHeight=0, keyboardWasOpen=false;
+function syncEntryKeyboard(){
+  const editing=touchInput.matches&&!workoutScreen.hidden&&
+    document.activeElement?.matches('#exercises input.kg, #exercises textarea');
+  const height=entryViewport?entryViewport.height*entryViewport.scale:window.innerHeight;
+  if(editing&&!entryHeight)entryHeight=height;
+  const keyboardOpen=entryHeight-height>90;
+  if(keyboardOpen)keyboardWasOpen=true;
+  workoutScreen.toggleAttribute('data-entry-keyboard',keyboardOpen||editing&&!keyboardWasOpen);
+  if(!editing&&!keyboardOpen){
+    entryHeight=0;
+    keyboardWasOpen=false;
+  }
+}
+workoutScreen.addEventListener('focusin',syncEntryKeyboard);
+workoutScreen.addEventListener('focusout',()=>requestAnimationFrame(syncEntryKeyboard));
+(entryViewport||window).addEventListener('resize',syncEntryKeyboard);
 
 /* ---------- resumen y exportación ---------- */
 function readSessionClock(){
