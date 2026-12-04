@@ -130,6 +130,7 @@ button.m{border:1px solid color-mix(in srgb,var(--acc) 50%,transparent);color:va
 .sr{min-height:3.2rem;border-radius:.7rem;background:var(--card2);margin-top:.28rem;padding:.2rem .3rem}
 .sr[data-done=true]{background:color-mix(in srgb,var(--ok) 20%,var(--card2))}
 .sr .sn{font-weight:750;color:var(--mut)}
+.series-prescribed{grid-column:1/-1;text-align:left;color:var(--ink);font-size:.77rem;line-height:1.35;padding:.32rem .45rem;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
 .prev{font-size:.82rem;color:var(--mut);line-height:1.25;overflow-wrap:anywhere}
 .prev-weight{color:var(--ink);font-weight:650}
 .prev-weight,.prev-reps{display:inline-block;max-width:100%}
@@ -1574,7 +1575,33 @@ function setComplete(card,entry,header){
   };
 }
 function chips(box,items,sel,fn){box.replaceChildren();items.forEach((it,i)=>{const b=el(box,'button','chip'+(it.cls?' '+it.cls:''));b.type='button';b.innerHTML=it.html;b.setAttribute('aria-pressed',String(it.id===sel));if(it.theme)b.dataset.theme=it.theme;b.onclick=()=>fn(it.id)})}
+function hasPrescribedSeries(exercise){
+  return Array.isArray(exercise.seriesTargets)&&exercise.seriesTargets.length>0;
+}
+function prescribedSeries(exercise,number){
+  const override=exercise.seriesTargets.find(target=>target?.series===number);
+  const reps=override?.reps||exercise.reps||'';
+  const weight=override?.weight||exercise.weight||'';
+  const rir=override?.rir||exercise.rir||'';
+  const repsLabel=/^\d+(?:\s*[-–]\s*\d+)?$/.test(reps)?reps+' reps':reps;
+  return [repsLabel,weight&&'Peso '+weight,rir&&'RIR '+rir].filter(Boolean).join(' · ');
+}
+function seriesCoachNote(exercise){
+  const note=exercise.note||'';
+  if(!hasPrescribedSeries(exercise))return note;
+  const labels=Array.from({length:Number(exercise.sets)},(_,index)=>{
+    const number=index+1;
+    return ['Serie '+number,prescribedSeries(exercise,number)].filter(Boolean).join(' · ');
+  });
+  const suffix='Pauta por serie\n• '+labels.join('\n• ');
+  if(note===suffix)return '';
+  return note.endsWith('\n'+suffix)?note.slice(0,-suffix.length-1):note;
+}
 function setRow(list,e,k,name,n){const row=el(list,'div','sr'),prev=previousSeries(week,day,name,n);
+  if(hasPrescribedSeries(e)){
+    const target=prescribedSeries(e,n);
+    if(target)el(row,'div','series-prescribed','Pauta '+n+' · '+target);
+  }
   el(row,'span','sn',n);
   const before=el(row,prev?'button':'span',prev?'prev prev-copy':'prev');
   if(prev){
@@ -1707,10 +1734,13 @@ function render(){
       const n=el(h,'span','n',e.skipped||e.warmup?'•':idx);const t=el(h,'div','exercise-name');if(kind&&li===0)el(t,'span','tag',kind);el(t,'h3','',name);
       if(li===0&&!e.skipped)setComplete(card,e,h);
       if(!e.skipped&&li===0){const m=el(ent,'div','meta');const add=(l,v)=>v&&(el(m,'span','m').innerHTML=(l?l+' ':'')+'<b>'+esc(v)+'</b>');
-        add('',e.sets&&e.sets+' series');add('',e.reps&&(/^[\d-]+$/.test(e.reps)?e.reps+' reps':e.reps));add('RIR',e.rir);add('Tempo',e.tempo);
+        add('',e.sets&&e.sets+' series');
+        if(!hasPrescribedSeries(e)){add('',e.reps&&(/^[\d-]+$/.test(e.reps)?e.reps+' reps':e.reps));add('RIR',e.rir)}
+        add('Tempo',e.tempo);
         const rest=secs(e.rest);
         if(hasSets||e.rest){const bt=el(m,'button','m',e.rest?'⏱ Descanso '+e.rest:'⏱ Descanso');bt.type='button';bt.onclick=rest?()=>startTimer(rest):openTimer}
-        if(e.note)el(ent,'p','note',e.note)}
+        const coachNote=seriesCoachNote(e);
+        if(coachNote)el(ent,'p','note',coachNote)}
       const k=exKey(week,day,name);
       if(hasSets){
         const extra=el(ent,'div','meta');
