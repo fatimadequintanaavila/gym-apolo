@@ -164,10 +164,18 @@ button.m{border:1px solid color-mix(in srgb,var(--acc) 50%,transparent);color:va
 .companion-actions{display:flex;flex-wrap:wrap;gap:.45rem}.companion-actions button{min-height:44px}
 .companion-routine ul{padding-inline-start:1.2rem}.companion-routine li+li{margin-top:.25rem}
 .companion-table-wrap{overflow:auto}.companion-table-wrap td{overflow-wrap:anywhere}
+.companion-chat{display:grid;align-content:start;gap:.45rem;max-height:42dvh;overflow:auto;padding:.35rem}
+.companion-chat article{max-width:90%;padding:.55rem .7rem;border-radius:.75rem;background:var(--card2);white-space:pre-wrap;overflow-wrap:anywhere}
+.companion-chat article[data-mine]{justify-self:end;border:1px solid var(--acc)}
+.companion-chat time{display:block;color:var(--mut);font-size:.76rem;margin-top:.25rem}
+.companion-composer{display:grid;gap:.45rem}.companion-composer textarea{display:block;margin-top:.3rem;resize:vertical}
 @media print{.exercise-check,.rest-tools,.session-clock{display:none!important}}
 details summary{cursor:pointer;color:var(--mut);font-size:.86rem;font-weight:650;min-height:2.6rem;display:flex;align-items:center}
 textarea{width:100%;min-height:4rem;border:1px solid #46514a;background:#0d0f0e;color:var(--ink);border-radius:.6rem;padding:.55rem;font:inherit;font-size:1rem}
 #workoutControls{position:fixed;inset:auto 0 var(--viewport-bottom-inset,0px);z-index:5;pointer-events:none}
+#workout[data-inline-actions] #workoutControls{position:static}
+#workout[data-inline-actions] main{padding-bottom:.8rem}
+#workout[data-inline-actions] #timer{display:none}
 .fin{padding:.7rem .75rem max(.7rem,env(safe-area-inset-bottom));background:linear-gradient(transparent,var(--bg) 35%)}
 .fin .wrap{display:flex;gap:.5rem}.fin .ibtn{flex:1;min-height:3.1rem;font-size:1rem}
 .fin button,#timer{pointer-events:auto}
@@ -467,7 +475,7 @@ input[type=text]{width:100%;min-height:2.8rem;border:1px solid #46514a;backgroun
   <form method="dialog"><button class="ibtn" type="submit">Cerrar</button></form>
 </dialog>
 
-<dialog id="dlg"><h2>Resumen del entreno</h2><p id="dsub"></p>
+<dialog id="dlg" aria-labelledby="summaryTitle"><h2 id="summaryTitle">Resumen del entreno</h2><p id="dsub"></p>
   <p id="summaryDuration" hidden></p>
   <div class="stats" id="stats"></div>
   <label class="session-comment" id="sessionCommentBox">Comentario final para tu entrenadora <small>(opcional)</small>
@@ -482,6 +490,7 @@ input[type=text]{width:100%;min-height:2.8rem;border:1px solid #46514a;backgroun
   </div>
   <div class="summary-actions">
     <button class="ibtn" id="skipSession" type="button">Omitir sesión</button>
+    <button class="ibtn pri" id="saveFromSummary" type="button" hidden>Finalizar y guardar</button>
     <button class="ibtn pri" id="nextFromSummary" type="button" hidden>Siguiente sesión</button>
     <button class="ibtn" id="dClose" type="button">Cerrar</button>
   </div>
@@ -1822,7 +1831,7 @@ function syncWorkoutViewport(){
   const editing=touchInput.matches&&!workoutScreen.hidden&&focusedWorkoutField();
   const keyboardOpen=touchInput.matches&&entryHeight-height>85&&(editing||keyboardWasOpen);
   if(keyboardOpen)keyboardWasOpen=true;
-  workoutControls.hidden=Boolean(keyboardOpen||editing&&!keyboardWasOpen);
+  workoutScreen.toggleAttribute('data-inline-actions',keyboardOpen||editing&&!keyboardWasOpen);
   if(!editing&&!keyboardOpen){
     entryHeight=height;
     keyboardWasOpen=false;
@@ -1922,6 +1931,7 @@ function openSummary(){
   const volume=measured.reduce((total,row)=>total+num(row.kg)*Number(row.actual),0);
   const maxKg=Math.max(0,...done.map(row=>num(row.kg)));
   const state=sessionState(week,day);
+  $('#summaryTitle').textContent=state==='terminada'?'Sesión guardada':'Resumen del entreno';
   $('#dsub').textContent=(member()?member()+' · ':'')+'Semana '+(week+1)+' · '+namesFor(week)[day]+(state==='omitida'?' · Omitida':'');
   const recorded=durationRecord(week,day);
   const duration=durationText(recorded?recorded.target:targetFor(week,day),recorded?.seconds);
@@ -1932,11 +1942,12 @@ function openSummary(){
   $('#skipSession').hidden=!sessionScheduled(week,day)||state==='terminada';
   $('#skipSession').textContent=state==='omitida'?'Reabrir sesión':'Omitir sesión';
   $('#stats').innerHTML='<div class="stat"><b>'+done.length+'/'+rows.length+'</b><span>Series hechas'+(omitted?' · '+omitted+' omitidas':'')+'</span></div><div class="stat"><b>'+(measured.length?volume.toLocaleString('es'):'—')+'</b><span>Volumen registrado (kg)</span></div><div class="stat"><b>'+maxKg+'</b><span>Peso máx. (kg)</span></div>';
+  $('#saveFromSummary').hidden=!!state||!sessionScheduled(week,day);
   $('#nextFromSummary').hidden=!state||!nextSession();
   if(!$('#dlg').open)$('#dlg').showModal()
 }
 const fn=(x)=>'entreno_'+slug(member())+x;
-$('#doneBtn').onclick=()=>{
+function finishWorkout(){
   if(sessionScheduled(week,day)&&!sessionState(week,day)){
     const clock=readSessionClock(), now=Date.now(), target=targetFor(week,day);
     const duration={seconds:clock?Math.floor(elapsedSessionMs(clock,now)/1000):null,target};
@@ -1949,7 +1960,9 @@ $('#doneBtn').onclick=()=>{
     if(!saveSessionState(new Date(now).toISOString()))return;
   }
   openSummary();
-};
+}
+$('#doneBtn').onclick=finishWorkout;
+$('#saveFromSummary').onclick=finishWorkout;
 $('#moreBtn').onclick=openSummary;$('#dClose').onclick=()=>$('#dlg').close();
 $('#aSes').onclick=()=>save(fn('_S'+(week+1)+'_D'+(day+1)+'.csv'),csv(exportRows(week,day)),'text/csv');
 $('#aAll').onclick=()=>save(fn('_registro-completo.csv'),csv(allRows()),'text/csv');
@@ -2278,6 +2291,15 @@ function onlineStore(config) {
         const messages={400:'Marca al menos una opción para compartir.',403:'Entra con una cuenta de socio.',
           404:'El enlace ha caducado o el compañero ya no está disponible.',409:'Ya tienes a este socio en Compañeros o necesitas un enlace nuevo.'};
         throw new Error(messages[error.status]||error.message);
+      }
+    },
+    async companionChat(companion,packet) {
+      try {
+        return await rest('rpc/apolo_companion_chat',{method:'POST',body:{p_companion:companion,
+          ...(packet?{p_id:packet.id,p_body:packet.body}:{})}});
+      }catch(error){
+        const messages={400:'Escribe un mensaje de hasta 1.000 caracteres.',403:'Inicia sesión para abrir el chat.',404:'Este chat ya no está disponible.'};
+        throw Object.assign(new Error(messages[error.status]||error.message),{status:error.status});
       }
     },
     async requestPasswordReset(email, challenge) {
@@ -3412,6 +3434,7 @@ const companionsDialog=document.getElementById('companionsDialog');
 const companionsContent=document.getElementById('companionsContent');
 const companionsStatus=document.getElementById('companionsStatus');
 const companionDate=new Intl.DateTimeFormat('es-ES',{dateStyle:'short',timeZone:'Europe/Madrid'});
+const chatDate=new Intl.DateTimeFormat('es-ES',{dateStyle:'short',timeStyle:'short',timeZone:'Europe/Madrid'});
 let companionScreen=null;
 
 function companionToken(){
@@ -3529,7 +3552,9 @@ async function showCompanions(success=''){
       const card=element(companionsContent,'section',undefined,'companion-card');
       element(card,'h3',mate.name);
       element(card,'p',sharedDetails(mate.canSeeRoutine,mate.canSeeMarks),'muted');
-      if(mate.canSeeRoutine||mate.canSeeMarks)companionButton(card,'Ver entreno',()=>showSharedWorkout(mate.id));
+      const links=element(card,'div',undefined,'companion-actions');
+      if(mate.canSeeRoutine||mate.canSeeMarks)companionButton(links,'Ver entreno',()=>showSharedWorkout(mate.id));
+      companionButton(links,'Chat',()=>showCompanionChat(mate));
       const permissions=element(card,'details');
       element(permissions,'summary','Mis permisos');
       const own=sharingOptions(permissions,mate);
@@ -3664,6 +3689,84 @@ function showSharedWorkout(mate){
   return refreshSharedWorkout(screen);
 }
 
+function renderCompanionChat(screen,messages){
+  if(!screen.chat||screen!==companionScreen||document.hidden)return;
+  const signature=JSON.stringify(messages);
+  if(signature===screen.signature)return;
+  screen.signature=signature;
+  const log=screen.content;
+  const follow=log.scrollHeight-log.scrollTop-log.clientHeight<50;
+  log.replaceChildren();
+  if(!messages.length)element(log,'p','Escribe el primer mensaje.','muted');
+  for(const message of messages){
+    const item=element(log,'article',message.body);
+    item.toggleAttribute('data-mine',message.mine);
+    item.setAttribute('aria-label',message.mine?'Tú':screen.chat.name);
+    const date=element(item,'time',chatDate.format(new Date(message.sentAt)));
+    date.dateTime=message.sentAt;
+  }
+  if(follow)log.scrollTop=log.scrollHeight;
+}
+
+function companionChatError(screen,error){
+  if(screen!==companionScreen)return;
+  if([401,403,404].includes(error.status)){
+    screen.chat=null;
+    listError(screen,error);
+  }else{
+    companionMessage(error.message,true);
+  }
+}
+
+async function refreshCompanionChat(screen){
+  if(!screen?.chat||screen.refreshing||screen.sending||screen!==companionScreen||profile!==screen.account)return;
+  screen.refreshing=true;
+  try{
+    const messages=await store.companionChat(screen.chat.id);
+    if(screen!==companionScreen||screen.sending)return;
+    companionMessage();
+    renderCompanionChat(screen,messages);
+  }catch(error){companionChatError(screen,error);}
+  finally{screen.refreshing=false;}
+}
+
+function showCompanionChat(mate){
+  const screen=changeCompanionScreen();
+  screen.chat=mate;
+  companionButton(companionsContent,'Volver a Compañeros',()=>showCompanions());
+  const panel=element(companionsContent,'section',undefined,'companion-card');
+  element(panel,'h3','Chat con '+mate.name);
+  screen.content=element(panel,'div',undefined,'companion-chat');
+  screen.content.setAttribute('role','log');
+  screen.content.setAttribute('aria-label','Mensajes con '+mate.name);
+  screen.content.tabIndex=0;
+  const form=element(panel,'form',undefined,'companion-composer');
+  const body=field(form,'Mensaje','textarea');
+  body.rows=2;body.maxLength=1000;body.required=true;
+  const send=button(form,'Enviar',null,true);
+  send.type='submit';
+  form.addEventListener('submit',async event=>{
+    event.preventDefault();
+    const text=body.value.trim();
+    if(!text||screen.sending)return;
+    if(screen.packet?.body!==text)screen.packet={id:crypto.randomUUID(),body:text};
+    screen.sending=true;
+    send.disabled=true;
+    companionMessage();
+    try{
+      const messages=await store.companionChat(mate.id,screen.packet);
+      if(screen!==companionScreen)return;
+      screen.packet=null;
+      if(body.value.trim()===text)body.value='';
+      renderCompanionChat(screen,messages);
+      screen.content.scrollTop=screen.content.scrollHeight;
+    }catch(error){companionChatError(screen,error);}
+    finally{screen.sending=false;send.disabled=false;}
+  });
+  companionMessage('Cargando mensajes…');
+  return refreshCompanionChat(screen);
+}
+
 function openCompanions(){
   if(profile?.role!=='member'||!store.companion)return;
   const account=document.getElementById('accountDialog');
@@ -3676,13 +3779,17 @@ function openCompanions(){
 companionsDialog.addEventListener('close',()=>{if(!companionsDialog.open)resetCompanions();});
 window.addEventListener('hashchange',()=>{if(companionToken())openCompanions();});
 window.setInterval(()=>{if(companionsDialog.open&&!document.hidden)refreshSharedWorkout(companionScreen);},15000);
+window.setInterval(()=>{if(companionsDialog.open&&!document.hidden)refreshCompanionChat(companionScreen);},5000);
 document.addEventListener('visibilitychange',()=>{
   if(!companionsDialog.open)return;
   const screen=companionScreen;
   if(document.hidden&&screen?.content){
     screen.signature=null;
     screen.content.replaceChildren();
-  }else if(!document.hidden){refreshSharedWorkout(screen);}
+  }else if(!document.hidden){
+    refreshSharedWorkout(screen);
+    refreshCompanionChat(screen);
+  }
 });
 
 function startScreen() {
@@ -5509,7 +5616,7 @@ syncControl.addEventListener('click', () => {
   run(syncControl,loadWorkout);
 });
 window.addEventListener('online', () => {memberSync?.flush();});
-for(const id of ['doneBtn','skipSession'])document.getElementById(id).addEventListener('click', () => {memberSync?.flush();});
+for(const id of ['doneBtn','saveFromSummary','skipSession'])document.getElementById(id).addEventListener('click', () => {memberSync?.flush();});
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden && profile?.role === 'member' && !document.querySelector('#workout dialog[open], #historyDialog[open], #trackingDialog[open], #profilePhotoDialog[open], #seriesVideoDialog[open], #companionsDialog[open]') &&
       !document.getElementById('workout').hidden) run(reload, loadWorkout);
