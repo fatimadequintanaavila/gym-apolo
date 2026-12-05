@@ -164,6 +164,14 @@ button.m{border:1px solid color-mix(in srgb,var(--acc) 50%,transparent);color:va
 .companion-actions{display:flex;flex-wrap:wrap;gap:.45rem}.companion-actions button{min-height:44px}
 .companion-routine ul{padding-inline-start:1.2rem}.companion-routine li+li{margin-top:.25rem}
 .companion-table-wrap{overflow:auto}.companion-table-wrap td{overflow-wrap:anywhere}
+.shared-exercise{padding:.75rem;border:1px solid var(--line);border-radius:.7rem;margin:.5rem 0}
+.shared-exercise h4{margin:0 0 .45rem}
+.shared-set{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.3rem .6rem;padding:.45rem 0;border-top:1px solid var(--line)}
+.shared-set>small{grid-column:1/-1;color:var(--mut)}
+.shared-set span{overflow-wrap:anywhere}
+.shared-set .actual{color:var(--acc)}
+.chat-badge{align-self:center;background:var(--acc);color:#10140c;border-radius:20px;padding:.2rem .45rem;font-weight:700;font-size:.8rem}
+#chatAlert{margin:.5rem 0;white-space:normal}
 .companion-chat{display:grid;align-content:start;gap:.45rem;max-height:42dvh;overflow:auto;padding:.35rem}
 .companion-chat article{max-width:90%;padding:.55rem .7rem;border-radius:.75rem;background:var(--card2);white-space:pre-wrap;overflow-wrap:anywhere}
 .companion-chat article[data-mine]{justify-self:end;border:1px solid var(--acc)}
@@ -425,6 +433,7 @@ input[type=text]{width:100%;min-height:2.8rem;border:1px solid #46514a;backgroun
     <button class="ibtn pri" id="toggleSessionClock" type="button">Iniciar entreno</button>
   </section>
   <div class="rest-tools"><button class="ibtn" id="timerBtn" type="button">⏱ Temporizador</button></div>
+  <button id="chatAlert" class="ibtn pri" type="button" aria-live="polite" hidden></button>
   <div id="exercises"></div>
 </main>
 <div id="workoutControls">
@@ -2293,6 +2302,9 @@ function onlineStore(config) {
         throw new Error(messages[error.status]||error.message);
       }
     },
+    unreadChats() {
+      return rest('rpc/apolo_companion_unread',{method:'POST',body:{}});
+    },
     async companionChat(companion,packet) {
       try {
         return await rest('rpc/apolo_companion_chat',{method:'POST',body:{p_companion:companion,
@@ -3435,6 +3447,33 @@ const companionsContent=document.getElementById('companionsContent');
 const companionsStatus=document.getElementById('companionsStatus');
 const companionDate=new Intl.DateTimeFormat('es-ES',{dateStyle:'short',timeZone:'Europe/Madrid'});
 const chatDate=new Intl.DateTimeFormat('es-ES',{dateStyle:'short',timeStyle:'short',timeZone:'Europe/Madrid'});
+let unreadByCompanion=new Map(), checkingChats=false;
+const chatAlert=document.getElementById('chatAlert');
+chatAlert.addEventListener('click',()=>openCompanions());
+function updateChatBadges(){
+  const total=[...unreadByCompanion.values()].reduce((sum,count)=>sum+count,0);
+  chatAlert.hidden=!total;
+  chatAlert.textContent=total===1?'1 mensaje nuevo en Compañeros':total+' mensajes nuevos en Compañeros';
+  document.getElementById('openCompanions').textContent=total?'Compañeros ('+total+')':'Compañeros';
+  for(const badge of companionsContent.querySelectorAll('[data-unread-for]')){
+    const count=unreadByCompanion.get(badge.dataset.unreadFor)||0;
+    badge.textContent=count===1?'1 nuevo':count+' nuevos';
+    badge.hidden=!count;
+  }
+}
+async function refreshChatBadges(){
+  if(profile?.role!=='member'||!store.unreadChats||checkingChats||document.hidden)return;
+  const account=profile;
+  checkingChats=true;
+  try{
+    const rows=await store.unreadChats();
+    if(profile!==account)return;
+    unreadByCompanion=new Map(rows.map(row=>[row.id,row.count]));
+    updateChatBadges();
+  }catch{}finally{checkingChats=false;}
+}
+window.setInterval(refreshChatBadges,15000);
+document.addEventListener('visibilitychange',refreshChatBadges);
 let companionScreen=null;
 
 function companionToken(){
@@ -3555,6 +3594,9 @@ async function showCompanions(success=''){
       const links=element(card,'div',undefined,'companion-actions');
       if(mate.canSeeRoutine||mate.canSeeMarks)companionButton(links,'Ver entreno',()=>showSharedWorkout(mate.id));
       companionButton(links,'Chat',()=>showCompanionChat(mate));
+      const badge=element(links,'span',undefined,'chat-badge');
+      badge.dataset.unreadFor=mate.id;
+      badge.hidden=true;
       const permissions=element(card,'details');
       element(permissions,'summary','Mis permisos');
       const own=sharingOptions(permissions,mate);
@@ -3569,6 +3611,8 @@ async function showCompanions(success=''){
         if(companionScreen===screen)await showCompanions('Compañero eliminado.');
       });
     }
+    updateChatBadges();
+    void refreshChatBadges();
   }catch(error){listError(screen,error);}
 }
 
@@ -3661,6 +3705,66 @@ function renderSharedMarks(parent,marks){
   }
 }
 
+function renderSharedSession(parent,routine,marks,screen){
+  element(parent,'h3',routine.title);
+  const selectors=element(parent,'div',undefined,'companion-actions');
+  const weeks=field(selectors,'Semana','select');
+  const days=field(selectors,'Día','select');
+  const sessionArea=element(parent,'div',undefined,'shared-sessions');
+  const entries=new Map(marks.filter(mark=>mark.cycleId===routine.cycleId)
+    .map(mark=>[JSON.stringify([mark.week,mark.day,mark.exercise,mark.series]),mark]));
+  for(const [index,week] of routine.weeks.entries())option(weeks,index,'Semana '+week.number+(week.block?' · '+week.block:''));
+  weeks.value=String(screen.sharedWeek??0);
+  if(!weeks.value)weeks.selectedIndex=0;
+  const format=(weight,reps)=>[weight&&weight+' kg',reps&&reps+' reps'].filter(Boolean).join(' × ')||'—';
+
+  function draw(){
+    const week=routine.weeks[Number(weeks.value)];
+    const day=week?.days[Number(days.value)];
+    screen.sharedWeek=weeks.selectedIndex;
+    screen.sharedDay=days.selectedIndex;
+    sessionArea.replaceChildren();
+    if(!day?.exercises.length){element(sessionArea,'p','Sin ejercicios.');return;}
+    for(const exercise of day.exercises){
+      for(const name of exercise.labels??[exercise.name]){
+        const card=element(sessionArea,'article',undefined,'shared-exercise');
+        element(card,'h4',name);
+        const matchName=name.toLocaleLowerCase('es');
+        const planned=Number(exercise.sets)||0;
+        const recorded=marks.filter(mark=>mark.cycleId===routine.cycleId&&mark.week===week.number&&
+          mark.day===day.id&&mark.exercise===matchName);
+        const series=[...new Set([...Array.from({length:planned},(_,i)=>i+1),...recorded.map(mark=>mark.series)])].sort((a,b)=>a-b);
+        for(const number of series.length?series:[null]){
+          const target=exercise.targets.find(target=>Number(target.series)===number);
+          const mark=entries.get(JSON.stringify([week.number,day.id,matchName,number]));
+          const row=element(card,'div',undefined,'shared-set');
+          if(number)element(row,'small','Serie '+number);
+          for(const [label,value,style] of [
+            ['Pautado',!number||number<=planned ? format(target?.weight||exercise.weight,target?.reps||exercise.reps) : '—','muted'],
+            ['Realizado',format(mark?.weight,mark?.reps),'actual'],
+          ]){
+            const column=element(row,'div',undefined,style);
+            element(column,'small',label);
+            element(element(column,'div'),'strong',value);
+          }
+        }
+      }
+    }
+  }
+
+  function showDays(selected=0){
+    days.replaceChildren();
+    const week=routine.weeks[Number(weeks.value)];
+    for(const [index,day] of (week?.days??[]).entries())option(days,index,day.name);
+    days.value=String(selected);
+    if(!days.value)days.selectedIndex=0;
+    draw();
+  }
+  weeks.addEventListener('change',()=>showDays());
+  days.addEventListener('change',draw);
+  showDays(screen.sharedDay);
+}
+
 async function refreshSharedWorkout(screen){
   if(!screen?.mate||screen.refreshing||screen!==companionScreen||profile!==screen.account)return;
   screen.refreshing=true;
@@ -3673,8 +3777,17 @@ async function refreshSharedWorkout(screen){
     companionMessage();
     screen.content.replaceChildren();
     element(screen.content,'h3',workout.name);
-    if(workout.canSeeRoutine)renderSharedRoutine(screen.content,workout.routine);
-    if(workout.canSeeMarks)renderSharedMarks(screen.content,workout.marks);
+    const combined=workout.canSeeRoutine&&workout.canSeeMarks&&workout.routine?.weeks.length&&
+      Object.hasOwn(workout.routine,'cycleId');
+    if(combined){
+      renderSharedSession(screen.content,workout.routine,workout.marks,screen);
+      const older=element(screen.content,'details');
+      element(older,'summary','Ver marcas recientes');
+      renderSharedMarks(older,workout.marks);
+    }else{
+      if(workout.canSeeRoutine)renderSharedRoutine(screen.content,workout.routine);
+      if(workout.canSeeMarks)renderSharedMarks(screen.content,workout.marks);
+    }
     if(!workout.canSeeRoutine&&!workout.canSeeMarks)element(screen.content,'p','Este compañero ya no comparte su entreno.');
   }catch(error){listError(screen,error);screen.mate=null;}
   finally{screen.refreshing=false;}
@@ -3691,6 +3804,8 @@ function showSharedWorkout(mate){
 
 function renderCompanionChat(screen,messages){
   if(!screen.chat||screen!==companionScreen||document.hidden)return;
+  unreadByCompanion.delete(screen.chat.id);
+  updateChatBadges();
   const signature=JSON.stringify(messages);
   if(signature===screen.signature)return;
   screen.signature=signature;
@@ -3837,6 +3952,8 @@ function startScreen() {
 
 async function signOut() {
   if(companionsDialog.open)companionsDialog.close();
+  unreadByCompanion.clear();
+  updateChatBadges();
   resetCompanions();
   memberSync?.close();
   memberSync=null;
@@ -5153,6 +5270,7 @@ async function home() {
   element(content, 'p', 'Hola, ' + profile.name + '.');
   document.getElementById('openCompanions').hidden=!store.companion;
   await loadWorkout();
+  void refreshChatBadges();
   if(companionToken())openCompanions();
 }
 
@@ -5167,7 +5285,10 @@ async function loadWorkout() {
     const actions=element(content,'div',undefined,'toolbar');
     button(actions, 'Buscar mi rutina', loadWorkout, true);
     button(actions, 'Foto de perfil', openPhotoDialog);
-    if(store.companion)button(actions,'Compañeros',openCompanions);
+    if(store.companion){
+      button(actions,'Compañeros',openCompanions);
+      actions.append(chatAlert);
+    }
     return;
   }
   if (!validWeeks(plan.weeks, template)) throw new Error('La rutina guardada tiene un formato incompatible.');
@@ -5177,6 +5298,7 @@ async function loadWorkout() {
     return;
   }
   workoutRevision = plan.revision;
+  document.getElementById('exercises').before(chatAlert);
   workout.open(account, plan.weeks, store.namespace, sameWorkout, plan, () => store.routineHistory(account.id),store);
   message();
 }
