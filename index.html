@@ -156,6 +156,14 @@ button.m{border:1px solid color-mix(in srgb,var(--acc) 50%,transparent);color:va
 .session-clock button{min-height:44px}
 .timer-presets{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.4rem;margin:.8rem 0}
 #accountDialog form,#timerDialog form,#profilePhotoDialog form{display:flex;justify-content:flex-end;margin-top:.75rem}
+#companionsContent{display:grid;gap:.8rem;margin:.75rem 0}#companionsStatus[data-error]{color:var(--bad)}
+.companion-card{display:grid;gap:.5rem;padding:.75rem;border:1px solid var(--line);border-radius:.8rem}
+.companion-card h3,.companion-card p{margin:0}.companion-options{display:grid;gap:.45rem;margin:.6rem 0}
+.companion-options label{display:flex;align-items:center;gap:.6rem;min-height:2rem}
+.companion-options input{width:1.15rem;height:1.15rem;accent-color:var(--acc)}
+.companion-actions{display:flex;flex-wrap:wrap;gap:.45rem}.companion-actions button{min-height:44px}
+.companion-routine ul{padding-inline-start:1.2rem}.companion-routine li+li{margin-top:.25rem}
+.companion-table-wrap{overflow:auto}.companion-table-wrap td{overflow-wrap:anywhere}
 @media print{.exercise-check,.rest-tools,.session-clock{display:none!important}}
 details summary{cursor:pointer;color:var(--mut);font-size:.86rem;font-weight:650;min-height:2.6rem;display:flex;align-items:center}
 textarea{width:100%;min-height:4rem;border:1px solid #46514a;background:#0d0f0e;color:var(--ink);border-radius:.6rem;padding:.55rem;font:inherit;font-size:1rem}
@@ -427,6 +435,7 @@ input[type=text]{width:100%;min-height:2.8rem;border:1px solid #46514a;backgroun
     <button class="ibtn" id="openProfilePhoto" type="button">Foto de perfil</button>
     <button class="ibtn" id="memberSessions" type="button">Historial de sesiones</button>
     <button class="ibtn" id="memberRoutines" type="button">Mis rutinas</button>
+    <button class="ibtn" id="openCompanions" type="button">Compañeros</button>
     <button class="ibtn" id="allHistory" type="button">Progresión por ejercicio</button>
     <button class="ibtn" id="reloadPlan" type="button">Actualizar rutina</button>
     <button class="ibtn" id="leaveWorkout" type="button">Salir de la cuenta</button>
@@ -523,6 +532,12 @@ input[type=text]{width:100%;min-height:2.8rem;border:1px solid #46514a;backgroun
   <label class="history-picker" id="trackingWeekBox">Semana <select id="trackingWeek"></select></label>
   <div id="trackingContent"></div>
   <form method="dialog"><button class="ibtn" type="submit">Cerrar</button></form>
+</dialog>
+<dialog id="companionsDialog" aria-labelledby="companionsTitle">
+  <h2 id="companionsTitle">Compañeros</h2>
+  <p id="companionsStatus" role="status" hidden></p>
+  <div id="companionsContent"></div>
+  <form method="dialog" class="summary-actions"><button class="ibtn" type="submit">Cerrar</button></form>
 </dialog>
 <dialog id="seriesVideoDialog" aria-labelledby="seriesVideoTitle">
   <h2 id="seriesVideoTitle">Vídeo de la serie</h2>
@@ -2256,6 +2271,15 @@ function onlineStore(config) {
 
   return {
     namespace: url.hostname,
+    async companion(action,payload={}) {
+      try {
+        return await rest('rpc/apolo_companion_action',{method:'POST',body:{p_action:action,p_payload:payload}});
+      } catch(error) {
+        const messages={400:'Marca al menos una opción para compartir.',403:'Entra con una cuenta de socio.',
+          404:'El enlace ha caducado o el compañero ya no está disponible.',409:'Ya tienes a este socio en Compañeros o necesitas un enlace nuevo.'};
+        throw new Error(messages[error.status]||error.message);
+      }
+    },
     async requestPasswordReset(email, challenge) {
       try {
         const returnUrl=new URL(window.location.pathname,window.location.origin).href;
@@ -3384,6 +3408,283 @@ function recoveryPasswordScreen(){
   });
 }
 
+const companionsDialog=document.getElementById('companionsDialog');
+const companionsContent=document.getElementById('companionsContent');
+const companionsStatus=document.getElementById('companionsStatus');
+const companionDate=new Intl.DateTimeFormat('es-ES',{dateStyle:'short',timeZone:'Europe/Madrid'});
+let companionScreen=null;
+
+function companionToken(){
+  const token=new URLSearchParams(location.hash.slice(1)).get('companero');
+  return /^[a-f0-9]{48}$/.test(token??'')?token:null;
+}
+
+function clearCompanionToken(token){
+  if(companionToken()===token)history.replaceState(null,'',location.pathname+location.search);
+}
+
+function companionMessage(value='',error=false){
+  companionsStatus.textContent=value;
+  companionsStatus.hidden=!value;
+  companionsStatus.toggleAttribute('data-error',error);
+}
+
+function resetCompanions(){
+  companionScreen=null;
+  companionsContent.replaceChildren();
+  companionMessage();
+}
+
+function companionButton(parent,label,action,primary=false){
+  return button(parent,label,async()=>{
+    const screen=companionScreen;
+    companionMessage();
+    try{await action();}
+    catch(error){if(companionScreen===screen)companionMessage(error.message,true);}
+  },primary);
+}
+
+function sharingOptions(parent,initial={}){
+  const options=element(parent,'div',undefined,'companion-options');
+  const inputs=['Compartir mi rutina','Compartir mis marcas'].map((label,index)=>{
+    const row=element(options,'label');
+    const input=element(row,'input');
+    input.type='checkbox';
+    input.checked=!!initial[index?'shareMarks':'shareRoutine'];
+    element(row,'span',label);
+    return input;
+  });
+  return (required=false)=>{
+    const [shareRoutine,shareMarks]=inputs.map(input=>input.checked);
+    if(required&&!shareRoutine&&!shareMarks)throw new Error('Marca qué quieres compartir.');
+    return {shareRoutine,shareMarks};
+  };
+}
+
+function sharedDetails(routine,marks){
+  if(routine&&marks)return 'Rutina y marcas';
+  if(routine)return 'Rutina';
+  if(marks)return 'Marcas';
+  return 'Sin acceso compartido';
+}
+
+function changeCompanionScreen(){
+  resetCompanions();
+  companionScreen={account:profile};
+  return companionScreen;
+}
+
+function listError(screen,error){
+  if(companionScreen!==screen)return;
+  companionMessage(error.message,true);
+  companionsContent.replaceChildren();
+  companionButton(companionsContent,'Volver a Compañeros',()=>showCompanions());
+}
+
+async function showCompanions(success=''){
+  const screen=changeCompanionScreen();
+  companionMessage('Cargando compañeros…');
+  try{
+    const [contacts,pending]=await Promise.all([store.companion('list'),store.companion('pending')]);
+    if(companionScreen!==screen)return;
+    companionMessage(success);
+    const invite=element(companionsContent,'details',undefined,'companion-card');
+    element(invite,'summary','Invitar a un compañero');
+    element(invite,'p','El enlace dura dos días. Envíalo en privado a la persona que quieres invitar.');
+    const options=sharingOptions(invite);
+    const linkArea=element(invite,'div');
+    const create=companionButton(invite,'Crear enlace privado',async()=>{
+      const created=await store.companion('invite',options(true));
+      if(companionScreen!==screen)return;
+      const url=new URL(location.pathname,location.origin);
+      url.hash='companero='+created.token;
+      const link=field(linkArea,'Enlace privado','input');
+      link.type='url';link.readOnly=true;link.value=url.href;
+      create.hidden=true;
+      const actions=element(linkArea,'div',undefined,'companion-actions');
+      companionButton(actions,'Copiar enlace',async()=>{
+        try{
+          await navigator.clipboard.writeText(link.value);
+          companionMessage('Enlace copiado.');
+        }catch{
+          link.focus();link.select();
+          companionMessage('El enlace está seleccionado. Usa la opción de copiar de tu dispositivo.');
+        }
+      },true);
+      companionButton(actions,'Cancelar enlace',async()=>{
+        await cancelCompanionInvite(screen,created.id);
+      });
+    },true);
+    if(pending.length){
+      const links=element(companionsContent,'details',undefined,'companion-card');
+      element(links,'summary','Enlaces pendientes ('+pending.length+')');
+      for(const entry of pending){
+        const row=element(links,'div',undefined,'companion-actions');
+        element(row,'p',sharedDetails(entry.routine,entry.marks)+' · caduca el '+companionDate.format(new Date(entry.expiresAt)));
+        companionButton(row,'Cancelar enlace',()=>cancelCompanionInvite(screen,entry.id));
+      }
+    }
+    if(!contacts.length)element(companionsContent,'p','Todavía no tienes compañeros vinculados.','muted');
+    for(const mate of contacts){
+      const card=element(companionsContent,'section',undefined,'companion-card');
+      element(card,'h3',mate.name);
+      element(card,'p',sharedDetails(mate.canSeeRoutine,mate.canSeeMarks),'muted');
+      if(mate.canSeeRoutine||mate.canSeeMarks)companionButton(card,'Ver entreno',()=>showSharedWorkout(mate.id));
+      const permissions=element(card,'details');
+      element(permissions,'summary','Mis permisos');
+      const own=sharingOptions(permissions,mate);
+      const actions=element(permissions,'div',undefined,'companion-actions');
+      companionButton(actions,'Guardar permisos',async()=>{
+        await store.companion('permissions',{companion:mate.id,...own()});
+        if(companionScreen===screen)await showCompanions('Permisos actualizados.');
+      },true);
+      companionButton(actions,'Quitar compañero',async()=>{
+        if(!confirm('¿Quitar a '+mate.name+' y retirar el acceso de ambos?'))return;
+        await store.companion('remove',{companion:mate.id});
+        if(companionScreen===screen)await showCompanions('Compañero eliminado.');
+      });
+    }
+  }catch(error){listError(screen,error);}
+}
+
+async function cancelCompanionInvite(screen,id){
+  const result=await store.companion('cancelInvite',{id});
+  if(companionScreen===screen)await showCompanions(result.cancelled?'Enlace cancelado.':'El enlace ya no está pendiente.');
+}
+
+async function showCompanionInvitation(token){
+  const screen=changeCompanionScreen();
+  companionButton(companionsContent,'Descartar invitación',()=>{
+    clearCompanionToken(token);
+    return showCompanions();
+  });
+  companionMessage('Comprobando invitación…');
+  try{
+    const invite=await store.companion('preview',{token});
+    if(companionScreen!==screen)return;
+    if(invite.accepted){
+      clearCompanionToken(token);
+      return showCompanions();
+    }
+    companionMessage();
+    const card=element(companionsContent,'section',undefined,'companion-card');
+    companionsContent.prepend(card);
+    element(card,'h3',invite.name+' te invita a ser su compañero');
+    element(card,'p','Te comparte '+sharedDetails(invite.routine,invite.marks).toLowerCase()+'. Elige qué quieres compartir tú.');
+    const options=sharingOptions(card);
+    companionButton(card,'Aceptar invitación',async()=>{
+      await store.companion('accept',{token,...options(true)});
+      if(companionScreen!==screen)return;
+      clearCompanionToken(token);
+      await showCompanions('Invitación aceptada.');
+    },true);
+  }catch(error){
+    if(companionScreen===screen)companionMessage(error.message,true);
+  }
+}
+
+function renderSharedRoutine(parent,routine){
+  element(parent,'h3',routine?.title||'Rutina');
+  if(!routine?.weeks.length){
+    element(parent,'p','Todavía no tiene una rutina asignada.');
+    return;
+  }
+  const section=element(parent,'div',undefined,'companion-routine');
+  for(const week of routine.weeks){
+    const period=element(section,'details');
+    element(period,'summary','Semana '+week.number+(week.block?' · '+week.block:''));
+    for(const day of week.days){
+      const session=element(period,'details');
+      element(session,'summary',day.name);
+      if(!day.exercises.length){
+        element(session,'p','Sin ejercicios.');
+        continue;
+      }
+      const exercises=element(session,'ul');
+      for(const exercise of day.exercises){
+        const info=[exercise.sets&&exercise.sets+' series',exercise.reps&&exercise.reps+' reps',
+          exercise.weight&&exercise.weight+' kg pautados',exercise.rir&&'RIR '+exercise.rir,
+          exercise.tempo&&'Tempo '+exercise.tempo,exercise.rest&&'Descanso '+exercise.rest].filter(Boolean);
+        const item=element(exercises,'li');
+        element(item,'strong',exercise.name);
+        if(info.length)element(item,'div',info.join(' · '),'muted');
+        for(const target of exercise.targets){
+          const detail=[target.reps&&target.reps+' reps',target.weight&&target.weight+' kg',target.rir&&'RIR '+target.rir].filter(Boolean);
+          if(detail.length)element(item,'div','Serie '+target.series+' · '+detail.join(' · '),'muted');
+        }
+      }
+    }
+  }
+}
+
+function renderSharedMarks(parent,marks){
+  element(parent,'h3','Marcas recientes');
+  if(!marks.length){
+    element(parent,'p','Todavía no tiene pesos ni repeticiones registrados.');
+    return;
+  }
+  const wrap=element(parent,'div',undefined,'companion-table-wrap');
+  const table=element(wrap,'table');
+  const row=element(element(table,'thead'),'tr');
+  for(const label of ['Fecha','Ejercicio','Serie','Peso','Reps'])element(row,'th',label).scope='col';
+  const body=element(table,'tbody');
+  for(const mark of marks){
+    const row=element(body,'tr');
+    const date=new Date(mark.date);
+    for(const value of [mark.date&&!Number.isNaN(+date)?companionDate.format(date):'—',mark.exercise,
+      mark.series,mark.weight?mark.weight+' kg':'—',mark.reps??'—'])element(row,'td',value);
+  }
+}
+
+async function refreshSharedWorkout(screen){
+  if(!screen?.mate||screen.refreshing||screen!==companionScreen||profile!==screen.account)return;
+  screen.refreshing=true;
+  try{
+    const workout=await store.companion('view',{companion:screen.mate});
+    if(screen!==companionScreen||document.hidden)return;
+    const signature=JSON.stringify(workout);
+    if(signature===screen.signature)return;
+    screen.signature=signature;
+    companionMessage();
+    screen.content.replaceChildren();
+    element(screen.content,'h3',workout.name);
+    if(workout.canSeeRoutine)renderSharedRoutine(screen.content,workout.routine);
+    if(workout.canSeeMarks)renderSharedMarks(screen.content,workout.marks);
+    if(!workout.canSeeRoutine&&!workout.canSeeMarks)element(screen.content,'p','Este compañero ya no comparte su entreno.');
+  }catch(error){listError(screen,error);screen.mate=null;}
+  finally{screen.refreshing=false;}
+}
+
+function showSharedWorkout(mate){
+  const screen=changeCompanionScreen();
+  companionButton(companionsContent,'Volver a Compañeros',()=>showCompanions());
+  screen.mate=mate;
+  screen.content=element(companionsContent,'section',undefined,'companion-card');
+  companionMessage('Cargando entreno compartido…');
+  return refreshSharedWorkout(screen);
+}
+
+function openCompanions(){
+  if(profile?.role!=='member'||!store.companion)return;
+  const account=document.getElementById('accountDialog');
+  if(account.open)account.close();
+  if(!companionsDialog.open)companionsDialog.showModal();
+  const token=companionToken();
+  return token?showCompanionInvitation(token):showCompanions();
+}
+
+companionsDialog.addEventListener('close',()=>{if(!companionsDialog.open)resetCompanions();});
+window.addEventListener('hashchange',()=>{if(companionToken())openCompanions();});
+window.setInterval(()=>{if(companionsDialog.open&&!document.hidden)refreshSharedWorkout(companionScreen);},15000);
+document.addEventListener('visibilitychange',()=>{
+  if(!companionsDialog.open)return;
+  const screen=companionScreen;
+  if(document.hidden&&screen?.content){
+    screen.signature=null;
+    screen.content.replaceChildren();
+  }else if(!document.hidden){refreshSharedWorkout(screen);}
+});
+
 function startScreen() {
   if(recoveryCode){recoveryPasswordScreen();return;}
   if(invitation){invitationScreen();return;}
@@ -3404,6 +3705,7 @@ function startScreen() {
     });
     return;
   }
+  if(companionToken())element(content,'p','Inicia sesión para responder a la invitación de tu compañero.');
   const form = element(content, 'form');
   const email = field(form, 'Correo electrónico', 'input');
   email.type = 'email';
@@ -3427,6 +3729,8 @@ function startScreen() {
 }
 
 async function signOut() {
+  if(companionsDialog.open)companionsDialog.close();
+  resetCompanions();
   memberSync?.close();
   memberSync=null;
   workout.trackChanges(null);
@@ -4740,7 +5044,9 @@ async function home() {
   refreshOwnPhoto();
   screen('Mi entreno');
   element(content, 'p', 'Hola, ' + profile.name + '.');
+  document.getElementById('openCompanions').hidden=!store.companion;
   await loadWorkout();
+  if(companionToken())openCompanions();
 }
 
 async function loadWorkout() {
@@ -4754,6 +5060,7 @@ async function loadWorkout() {
     const actions=element(content,'div',undefined,'toolbar');
     button(actions, 'Buscar mi rutina', loadWorkout, true);
     button(actions, 'Foto de perfil', openPhotoDialog);
+    if(store.companion)button(actions,'Compañeros',openCompanions);
     return;
   }
   if (!validWeeks(plan.weeks, template)) throw new Error('La rutina guardada tiene un formato incompatible.');
@@ -5186,6 +5493,7 @@ function renderEditor(editor, selector) {
   drawSession();
 }
 
+document.getElementById('openCompanions').addEventListener('click',openCompanions);
 document.getElementById('openProfilePhoto').addEventListener('click',openPhotoDialog);
 choosePhoto.addEventListener('click',()=>{photoFile.value='';photoFile.click();});
 photoFile.addEventListener('change',()=>{if(photoFile.files[0])saveOwnPhoto(photoFile.files[0]);});
@@ -5203,7 +5511,7 @@ syncControl.addEventListener('click', () => {
 window.addEventListener('online', () => {memberSync?.flush();});
 for(const id of ['doneBtn','skipSession'])document.getElementById(id).addEventListener('click', () => {memberSync?.flush();});
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && profile?.role === 'member' && !document.querySelector('#workout dialog[open], #historyDialog[open], #trackingDialog[open], #profilePhotoDialog[open], #seriesVideoDialog[open]') &&
+  if (!document.hidden && profile?.role === 'member' && !document.querySelector('#workout dialog[open], #historyDialog[open], #trackingDialog[open], #profilePhotoDialog[open], #seriesVideoDialog[open], #companionsDialog[open]') &&
       !document.getElementById('workout').hidden) run(reload, loadWorkout);
 });
 try {
