@@ -373,17 +373,32 @@ input[type=text]{width:100%;min-height:2.8rem;border:1px solid #46514a;backgroun
 
 </style>
 <style>
-.pchart{margin:.2rem 0 1rem}.ptabs{display:flex;gap:.35rem;margin-bottom:.7rem;overflow-x:auto}
-.ptab{flex:none;min-height:2.5rem;padding:0 .85rem;border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--mut);font-weight:650;font-size:.84rem}
-.ptab[aria-pressed=true]{background:var(--acc);border-color:var(--acc);color:#10140c}
-.pstats{display:grid;grid-template-columns:repeat(auto-fit,minmax(8rem,1fr));gap:.45rem;margin-bottom:.5rem}
-.pstat{background:var(--card2);border-radius:.8rem;padding:.6rem .75rem}.pstat span{display:block;font-size:.72rem;color:var(--mut);font-weight:650}
-.pstat b{font-size:1.15rem;font-variant-numeric:tabular-nums}.pstat b.up{color:var(--ok)}.pstat b.down{color:var(--bad)}
-.pchart svg{width:100%;height:auto;display:block;background:var(--card2);border-radius:.9rem}
-.pchart .gl{stroke:var(--line);stroke-width:1}.pchart .ax{fill:var(--mut);font-size:9px}
-.pchart .ln{fill:none;stroke:var(--ok);stroke-width:2.5;stroke-linejoin:round;stroke-linecap:round}.pchart .ar{fill:var(--ok);opacity:.12}
-.pchart .pt{fill:var(--card2);stroke:var(--ok);stroke-width:2}.pchart .pr{fill:var(--acc);stroke:#10140c;stroke-width:2}
-.pnote{margin:.45rem 0 0;color:var(--mut);font-size:.78rem}
+#historyDialog{--progress-gold:#f5cf54;--progress-blue:#79b9fa}
+.progress-heading{margin:.8rem 0 .45rem;color:var(--progress-gold);overflow-wrap:anywhere}
+.progress-summary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.5rem;margin-bottom:.65rem}
+.progress-stat,.progress-card{background:var(--card2);border:1px solid var(--line);border-radius:.85rem;padding:.7rem}
+.progress-stat{display:grid;align-content:start;gap:.22rem}
+.progress-stat>span:not(.progress-phase),.progress-note{font-size:.82rem;color:var(--mut)}
+.progress-stat strong{font-size:clamp(.95rem,3.8vw,1.35rem)}
+.progress-phase{display:inline-block;justify-self:start;width:fit-content;margin:.2rem .15rem 0 .05rem;padding:.17rem .4rem;border:1px solid var(--bk);border-radius:.4rem;color:var(--bk);font-size:.73rem;line-height:1.25}
+.progress-card{margin:.55rem 0}
+.progress-card h3{margin:0;font-size:1rem}
+.progress-note{margin:.22rem 0 .4rem}
+.progress-graph{position:relative}
+.progress-graph svg{display:block;width:100%;height:auto;overflow:visible}
+.progress-grid{stroke:var(--line)}
+.progress-axis{fill:var(--mut);font-size:9px}
+.progress-line{fill:none;stroke:var(--progress-blue);stroke-width:2.5;stroke-linecap:round;stroke-linejoin:round}
+.progress-point{fill:var(--card2);stroke:var(--progress-blue);stroke-width:2.5}
+.progress-point.selected{fill:var(--progress-blue);stroke:var(--ink)}
+.progress-bar{fill:var(--progress-gold);opacity:.68}
+.progress-bar.selected{opacity:1;stroke:var(--ink);stroke-width:1}
+.progress-hit{position:absolute;top:0;bottom:0;padding:0 0 .2rem;display:flex;align-items:flex-end;justify-content:center;border:0;border-radius:.28rem;background:transparent;color:var(--mut);font-size:.72rem;cursor:pointer}
+.progress-hit[aria-pressed=true]{color:var(--ink);font-weight:750}
+.progress-hit:focus-visible{outline:2px solid var(--ink);outline-offset:-2px}
+.progress-selection{min-height:1.85rem;margin:.35rem 0 0;font-size:.86rem}
+.progress-more{margin-top:.65rem}
+.progress-more summary{cursor:pointer;padding:.4rem 0;font-weight:700}
 </style>
 <style>
 .pg-head h3{margin:.2rem 0 .1rem;font-size:1.2rem;line-height:1.25;text-wrap:balance}
@@ -972,124 +987,150 @@ function renderRoutineFolder(container,active,archived,read,actions,openSession)
   group('Rutinas anteriores',routines.slice(0,archived.length).reverse(),'Todavía no hay rutinas archivadas.',false);
 }
 
-function measuredWeeks(rows){
-  const groups=new Map();
-  for(const row of rows){
-    if(!row.done||!validWeight(row.kg))continue;
-    const kg=num(row.kg);
-    if(!Number.isFinite(kg))continue;
-    const key=row.cycle+':'+row.w;
-    const point=groups.get(key)||{w:row.w,max:null,rm:null,vol:null};
-    if(kg>0)point.max=Math.max(point.max??0,kg);
-    if(validReps(row.actual)){
-      const reps=Number(row.actual);
-      point.vol=(point.vol??0)+kg*reps;
-      if(kg>0&&reps>0)point.rm=Math.max(point.rm??0,kg*(1+reps/30));
-    }
-    groups.set(key,point);
-  }
-  return [...groups.values()];
-}
-function drawChart(content,points){
-const M=[
-  {t:'Peso máx.',key:'max',note:'La carga más alta que registraste en una serie hecha cada semana.'},
-  {t:'1RM estimado',key:'rm',note:'Estimación de Epley con el peso y las repeticiones reales de las series hechas.'},
-  {t:'Volumen',key:'vol',note:'Suma de peso × repeticiones reales de las series hechas cada semana.'}
-];
-let cur=M[0];const box=el(content,'div','pchart');
-const draw=()=>{box.replaceChildren();
-const tabs=el(box,'div','ptabs');
-M.forEach(m=>{const b=el(tabs,'button','ptab',m.t);b.type='button';b.setAttribute('aria-pressed',String(m===cur));b.onclick=()=>{cur=m;draw();box.firstElementChild.children[M.indexOf(m)]?.focus({preventScroll:true})}});
-const pts=points.filter(point=>Number.isFinite(point[cur.key]));
-if(!pts.length){
-  el(box,'p','pnote',cur.key==='max'?'Aún no hay series hechas con peso registrado.':'Aún no hay series hechas con peso y repeticiones reales para esta gráfica.');
-  return;
-}
-const vals=pts.map(p=>Math.round(p[cur.key]*10)/10),hi=Math.max(...vals),lo=Math.min(...vals),best=vals.indexOf(hi);
-const pct=vals[0]?Math.round((vals.at(-1)-vals[0])/vals[0]*100):null,n=pts.length;
-const st=el(box,'div','pstats');
-const card=(l,v,c)=>{const d=el(st,'div','pstat');el(d,'span','',l);const b=el(d,'b','',v);if(c)b.className=c};
-card('🏆 Récord',hi.toLocaleString('es')+' kg · S'+(pts[best].w+1));
-if(n>1&&pct!==null)card('Evolución',(pct>0?'+':'')+pct+'%',pct>0?'up':pct<0?'down':'');
-const W=320,H=170,L=38,R=14,T=14,B=28,span=(hi-lo)||Math.max(hi*.1,1),y0=lo-span*.25,y1=hi+span*.25;
-const X=i=>n>1?L+i*(W-L-R)/(n-1):(W+L-R)/2,Y=v=>T+(H-T-B)*(1-(v-y0)/(y1-y0));
-let s='<svg viewBox="0 0 '+W+' '+H+'" role="img" aria-label="Gráfica de '+cur.t+' por semana: de '+vals[0]+' a '+vals.at(-1)+' kg">';
-for(let g=0;g<3;g++){const v=y0+(y1-y0)*(g+.5)/3,y=Y(v);s+='<line x1="'+L+'" x2="'+(W-R)+'" y1="'+y+'" y2="'+y+'" class="gl"/><text x="'+(L-5)+'" y="'+(y+3)+'" text-anchor="end" class="ax">'+Math.round(v)+'</text>'}
-if(n>1){const line=vals.map((v,i)=>X(i)+','+Y(v)).join(' ');
-s+='<polygon points="'+X(0)+','+(H-B)+' '+line+' '+X(n-1)+','+(H-B)+'" class="ar"/><polyline points="'+line+'" class="ln"/>'}
-vals.forEach((v,i)=>{s+='<circle cx="'+X(i)+'" cy="'+Y(v)+'" r="'+(i===best?6:3.5)+'" class="'+(i===best?'pr':'pt')+'"/>';
-if(n<=8||i%2===0||i===n-1)s+='<text x="'+X(i)+'" y="'+(H-8)+'" text-anchor="middle" class="ax">S'+(pts[i].w+1)+'</text>'});
-s+='</svg>';box.insertAdjacentHTML('beforeend',s);
-el(box,'p','pnote',cur.note+(n<2?' Registra otra semana para ver tu evolución.':''));};
-draw()}
+const progressNumber=new Intl.NumberFormat('es-ES',{maximumFractionDigits:2});
+const progressKg=value=>progressNumber.format(value)+' kg';
 function progressSessions(rows){
-const g=new Map();
-for(const r of rows){
-if(!r.done||!validWeight(r.kg))continue;
-const kg=num(r.kg);if(!(kg>0))continue;
-const reps=validReps(r.actual)?Number(r.actual):0;
-const k=r.cycle+':'+r.w+':'+r.dayName,s=g.get(k)||{w:r.w,max:0,rm:0,vol:0};
-s.max=Math.max(s.max,kg);
-if(reps>0){s.vol+=kg*reps;s.rm=Math.max(s.rm,kg*(1+reps/30))}
-g.set(k,s);
+  const sessions=new Map();
+  for(const row of rows){
+    if(!row.n||!row.done)continue;
+    const kg=validWeight(row.kg)?num(row.kg):null;
+    const weight=Number.isFinite(kg)?kg:null;
+    const reps=validReps(row.actual)?Number(row.actual):null;
+    if(weight===null&&reps===null)continue;
+    const key=[row.cycle,row.w,row.d].join(':');
+    if(!sessions.has(key))sessions.set(key,{...row,top:null,volume:null,estimate:null,maxReps:null});
+    const point=sessions.get(key);
+    if(reps!==null)point.maxReps=Math.max(point.maxReps??0,reps);
+    if(weight!==null&&(!point.top||weight>point.top.weight||
+       (weight===point.top.weight&&(reps??-1)>(point.top.reps??-1)))){
+      point.top={weight,reps};
+    }
+    if(weight!==null&&reps!==null&&Number.isFinite(weight*reps)){
+      point.volume=(point.volume??0)+weight*reps;
+      const estimate=weight*(1+reps/30);
+      if(weight>0&&reps>0&&Number.isFinite(estimate))point.estimate=Math.max(point.estimate??0,estimate);
+    }
+  }
+  const points=[...sessions.values()];
+  if(points.every(point=>Number.isFinite(point.finishedAt))){
+    points.sort((a,b)=>a.finishedAt-b.finishedAt);
+  }
+  return points;
 }
-return [...g.values()].slice(-12);
+function progressMark(point){
+  if(point.top){
+    return progressKg(point.top.weight)+(point.top.reps===null?'':' × '+point.top.reps+' reps');
+  }
+  return point.maxReps===null?'—':point.maxReps+' reps';
 }
-const pgFmt=v=>Number(v).toLocaleString('es',{maximumFractionDigits:v>=100?0:1});
-const pgLab=(v,n)=>n>8&&v>=1000?(v/1000).toLocaleString('es',{maximumFractionDigits:2})+'k':pgFmt(v);
-function pgSvg(vals,kind,label){
-const n=vals.length,W=340,H=200,L=12,R=12,T=30,B=26;
-const lo=Math.min(...vals),hi=Math.max(...vals),avg=vals.reduce((a,b)=>a+b,0)/n;
-let y0,y1;
-if(kind==='bar'){y0=0;y1=hi*1.15||1}else{const sp=(hi-lo)||Math.max(hi*.05,1);y0=lo-sp*.7;y1=hi+sp*.6}
-const Y=v=>T+(H-T-B)*(1-(v-y0)/(y1-y0));
-const X=i=>kind==='bar'?L+(W-L-R)*(i+.5)/n:(n>1?L+16+(W-L-R-32)*i/(n-1):W/2);
-const bw=Math.min(24,(W-L-R)/n*.64),fs=n>9?9:10.5;
-let s='<svg viewBox="0 0 '+W+' '+H+'" role="img" aria-label="'+label+'">';
-for(const f of [1/3,2/3]){const y=T+(H-T-B)*f;s+='<line x1="'+L+'" x2="'+(W-R)+'" y1="'+y+'" y2="'+y+'" class="pg-grid"/>'}
-if(kind==='bar'){
-vals.forEach((v,i)=>{s+='<rect x="'+(X(i)-bw/2)+'" y="'+Y(v)+'" width="'+bw+'" height="'+(H-B-Y(v))+'" rx="4" class="pg-bar'+(i===n-1?' last':'')+'"/>'});
-}else if(n>1){
-const pts=vals.map((v,i)=>X(i)+','+Y(v)).join(' ');
-s+='<polygon points="'+X(0)+','+(H-B)+' '+pts+' '+X(n-1)+','+(H-B)+'" class="pg-area"/><polyline points="'+pts+'" class="pg-line"/>';
+function progressDate(point){
+  if(Number.isFinite(point.finishedAt))return completionDateFormat.format(point.finishedAt);
+  if(point.plannedDate)return 'Prevista: '+dateLabel(point.plannedDate);
+  return 'Semana '+(point.w+1)+' · '+point.dayName;
 }
-s+='<line x1="'+L+'" x2="'+(W-R)+'" y1="'+Y(avg)+'" y2="'+Y(avg)+'" class="pg-avg"/>';
-vals.forEach((v,i)=>{
-if(kind==='line')s+='<circle cx="'+X(i)+'" cy="'+Y(v)+'" r="'+(i===n-1?5:3.5)+'" class="pg-dot'+(i===n-1?' last':'')+'"/>';
-s+='<text x="'+X(i)+'" y="'+(Y(v)-(kind==='line'?10:6))+'" text-anchor="middle" class="pg-val" font-size="'+fs+'">'+pgLab(v,n)+'</text>';
-s+='<text x="'+X(i)+'" y="'+(H-9)+'" text-anchor="middle" class="pg-ax">'+(i+1)+'</text>';
-});
-return s+'</svg>';
+function progressBlock(container,point){
+  if(!point.phase.name)return;
+  const badge=el(container,'span','progress-phase',point.phase.name);
+  badge.dataset.theme=point.phase.theme;
 }
-function drawProgress(content,rows){
-const all=progressSessions(rows),name=rows[0]?.name||'';
-const withReps=all.filter(s=>s.rm>0),ses=withReps.length?withReps:all;
-const head=el(content,'div','pg-head');
-el(head,'h3','','Así estás mejorando tu '+name);
-if(!ses.length){
-el(head,'p','','Anota el peso de cada serie y márcala como hecha para ver tu progresión.');
-return;
+function drawProgressGraph(parent,points,{title,note,value,bars=false}){
+  const panel=el(parent,'section','progress-card');
+  el(panel,'h3','',title);
+  const items=points.filter(point=>Number.isFinite(value(point))).slice(-10);
+  el(panel,'p','progress-note',note);
+  if(!items.length){
+    el(panel,'p','progress-note','Aún no hay registros para esta gráfica.');
+    return;
+  }
+  const width=320,height=135,left=35,right=12,top=12,bottom=25;
+  const plotWidth=width-left-right,plotHeight=height-top-bottom;
+  const values=items.map(value),max=Math.max(...values),min=Math.min(...values);
+  const padding=Math.max((max-min)*.22,max*.03,1);
+  const low=bars?0:Math.max(0,min-padding),high=max+padding;
+  const x=index=>left+(index+.5)*plotWidth/items.length;
+  const y=amount=>top+plotHeight*(1-(amount-low)/(high-low));
+  const graph=el(panel,'div','progress-graph');
+  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  svg.setAttribute('viewBox','0 0 '+width+' '+height);
+  svg.setAttribute('aria-hidden','true');
+  graph.append(svg);
+  function shape(tag,attributes,text){
+    const node=document.createElementNS(svg.namespaceURI,tag);
+    for(const [name,value] of Object.entries(attributes))node.setAttribute(name,value);
+    if(text!==undefined)node.textContent=text;
+    svg.append(node);
+    return node;
+  }
+  for(const fraction of [0,.5,1]){
+    const amount=low+(high-low)*fraction,line=y(amount);
+    shape('line',{x1:left,x2:width-right,y1:line,y2:line,class:'progress-grid'});
+    shape('text',{x:left-5,y:line+3,'text-anchor':'end',class:'progress-axis'},progressNumber.format(Math.round(amount*10)/10));
+  }
+  if(!bars&&items.length>1){
+    shape('polyline',{points:values.map((amount,index)=>x(index)+','+y(amount)).join(' '),class:'progress-line'});
+  }
+  const marks=values.map((amount,index)=>{
+    const baseline=top+plotHeight;
+    if(bars){
+      const size=Math.min(24,plotWidth/items.length*.65);
+      return shape('rect',{x:x(index)-size/2,y:y(amount),width:size,height:Math.max(1,baseline-y(amount)),rx:3,class:'progress-bar'});
+    }
+    return shape('circle',{cx:x(index),cy:y(amount),r:4,class:'progress-point'});
+  });
+  const detail=el(panel,'p','progress-selection');
+  detail.setAttribute('aria-live','polite');
+  const controls=items.map((point,index)=>{
+    const button=el(graph,'button','progress-hit');
+    button.type='button';
+    button.style.left=(x(index)-plotWidth/items.length/2)/width*100+'%';
+    button.style.width=plotWidth/items.length/width*100+'%';
+    button.setAttribute('aria-label','Sesión '+(index+1)+', '+progressDate(point)+', '+progressKg(value(point)));
+    button.textContent=String(index+1);
+    button.onclick=()=>select(index);
+    return button;
+  });
+  function select(index){
+    const point=items[index];
+    controls.forEach((button,i)=>{
+      button.setAttribute('aria-pressed',String(i===index));
+      marks[i].classList.toggle('selected',i===index);
+    });
+    detail.replaceChildren();
+    el(detail,'strong','',bars?progressKg(point.volume):title==='Peso por sesión'?progressMark(point):progressKg(value(point)));
+    el(detail,'span','',' · '+progressDate(point));
+    progressBlock(detail,point);
+  }
+  select(items.length-1);
 }
-el(head,'p','','Basado en tus últimas '+ses.length+(ses.length===1?' sesión':' sesiones'));
-const card=(title,kind,key,note)=>{
-const vals=ses.map(s=>Math.round(s[key]*10)/10),n=vals.length;
-const pct=n>1&&vals[0]?Math.round((vals.at(-1)-vals[0])/vals[0]*100):null;
-const box=el(content,'section','pg-card'),top=el(box,'div','pg-top');
-if(pct!==null)el(top,'b','pg-pct '+(pct>0?'up':pct<0?'down':''),(pct>0?'+':'')+pct+'%');
-el(top,'span','pg-title',title);
-box.insertAdjacentHTML('beforeend',pgSvg(vals,kind,title+': de '+pgFmt(vals[0])+' a '+pgFmt(vals.at(-1))+' en '+n+(n===1?' sesión':' sesiones')));
-const avg=vals.reduce((a,b)=>a+b,0)/n;
-el(box,'p','pnote',note+(n>1?' Línea discontinua: media ('+pgFmt(avg)+').':' Con 2 sesiones verás la tendencia.'));
-};
-if(withReps.length){
-card('1RM proyectado','line','rm','Fuerza máxima estimada (Epley) con tu mejor serie de cada sesión.');
-card('Tonelaje total','bar','vol','Kilos × repeticiones de todas tus series de cada sesión.');
-}else{
-card('Peso máximo','line','max','La carga más alta que moviste en cada sesión. Anota las repeticiones hechas para ver también el 1RM y el tonelaje.');
+function drawExerciseProgress(content,points){
+  const latest=points.at(-1);
+  const record=points.filter(point=>point.top).reduce((best,point)=>!best||
+    point.top.weight>best.top.weight||
+    (point.top.weight===best.top.weight&&(point.top.reps??-1)>(best.top.reps??-1))?point:best,null);
+  el(content,'h3','progress-heading',latest.name);
+  const summary=el(content,'div','progress-summary');
+  for(const [label,point] of [['Última marca',latest],['Récord de carga',record]]){
+    const card=el(summary,'div','progress-stat');
+    el(card,'span','',label);
+    el(card,'strong','',point?progressMark(point):'—');
+    if(point){
+      el(card,'span','',progressDate(point));
+      progressBlock(card,point);
+    }
+  }
+  drawProgressGraph(content,points,{
+    title:'Peso por sesión',note:'La serie con mayor carga de cada sesión.',value:point=>point.top?.weight,
+  });
+  drawProgressGraph(content,points,{
+    title:'Volumen por sesión',note:'Kilos × repeticiones, sumados entre las series hechas.',value:point=>point.volume,bars:true,
+  });
+  const more=el(content,'details','progress-more');
+  el(more,'summary','','Ver más');
+  drawProgressGraph(more,points,{
+    title:'1RM estimado',note:'Estimación de Epley basada en las series hechas con kilos y repeticiones.',value:point=>point.estimate,
+  });
+  return more;
 }
-el(content,'p','pnote','Abajo, el número de sesión: 1 es la más antigua.');
-}
-
 function openHistory(profileName,routines,initialExercise){
   const picker=$('#historyPicker'), select=$('#historyExercise'), content=$('#historyContent');
   const dialog=$('#historyDialog');
@@ -1098,18 +1139,22 @@ function openHistory(profileName,routines,initialExercise){
   for(const [cycle,{weeks,read,label}] of routines.entries()){
     for(const [index,plan] of weeks.entries()){
       const labels=plan.dayNames||P0.dayNames;
+      const phase=planBlock(plan,P0.blocks);
       for(const day of plan.days.keys()){
+        const rawFinished=read(finishKey(index,day,weeks))||'';
+        const finishedAt=Date.parse(rawFinished);
+        const plannedDate=scheduledDateFor(index,day,weeks,read);
         for(const row of sessionRows(index,day,true,weeks,read)){
           const name=row.name.toLocaleLowerCase('es').trim();
-          if(!row.n||!row.done||(row.kg===''&&!validReps(row.actual)))continue;
+          if(!row.n||!row.done||(!validWeight(row.kg)&&!validReps(row.actual)))continue;
           if(!exercises.has(name))exercises.set(name,{name:row.name,rows:[]});
-          exercises.get(name).rows.push({...row,dayName:labels[day],cycle,label});
+          exercises.get(name).rows.push({...row,dayName:labels[day],cycle,label,phase,finishedAt,plannedDate});
         }
       }
     }
   }
   const selected=initialExercise?.toLocaleLowerCase('es').trim();
-  $('#historyTitle').textContent=initialExercise||'Progresión por ejercicio';
+  $('#historyTitle').textContent='Progresión por ejercicio';
   picker.hidden=!!initialExercise||!exercises.size;
   select.replaceChildren();
   if(!initialExercise){
@@ -1125,8 +1170,13 @@ function openHistory(profileName,routines,initialExercise){
       el(content,'p','','Aún no hay series completadas con peso o repeticiones registradas.');
       return;
     }
-    drawProgress(content,rows);
-    const table=el(content,'table','history-table');
+    const points=progressSessions(rows);
+    if(!points.length){
+      el(content,'p','','Aún no hay series completadas con peso o repeticiones registradas.');
+      return;
+    }
+    const more=drawExerciseProgress(content,points);
+    const table=el(more,'table','history-table');
     el(table,'caption','','Series registradas');
     const header=el(el(table,'thead'),'tr');
     for(const label of ['Semana y día','Serie','Peso kg','Reps hechas']){
