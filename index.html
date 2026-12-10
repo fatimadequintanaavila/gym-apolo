@@ -181,8 +181,8 @@ button.m{border:1px solid color-mix(in srgb,var(--acc) 50%,transparent);color:va
 details summary{cursor:pointer;color:var(--mut);font-size:.86rem;font-weight:650;min-height:2.6rem;display:flex;align-items:center}
 textarea{width:100%;min-height:4rem;border:1px solid #46514a;background:#0d0f0e;color:var(--ink);border-radius:.6rem;padding:.55rem;font:inherit;font-size:1rem}
 #workoutControls{position:fixed;inset:auto 0 var(--viewport-bottom-inset,0px);z-index:5;pointer-events:none}
-#workout[data-inline-actions] #workoutControls{position:static}
-#workout[data-inline-actions] main{padding-bottom:.8rem}
+#workout[data-inline-actions] #workoutControls{display:none}
+#workout
 #workout[data-inline-actions] #timer{display:none}
 .fin{padding:.7rem .75rem max(.7rem,env(safe-area-inset-bottom));background:linear-gradient(transparent,var(--bg) 35%)}
 .fin .wrap{display:flex;gap:.5rem}.fin .ibtn{flex:1;min-height:3.1rem;font-size:1rem}
@@ -385,6 +385,30 @@ input[type=text]{width:100%;min-height:2.8rem;border:1px solid #46514a;backgroun
 .pchart .pt{fill:var(--card2);stroke:var(--ok);stroke-width:2}.pchart .pr{fill:var(--acc);stroke:#10140c;stroke-width:2}
 .pnote{margin:.45rem 0 0;color:var(--mut);font-size:.78rem}
 </style>
+<style>
+.pg-head h3{margin:.2rem 0 .1rem;font-size:1.2rem;line-height:1.25;text-wrap:balance}
+.pg-head p{margin:0 0 .9rem;color:var(--mut);font-size:.85rem}
+.pg-card{background:var(--card2);border-radius:1rem;padding:.8rem .8rem .6rem;margin-bottom:.8rem}
+.pg-top{display:flex;align-items:baseline;gap:.55rem;margin-bottom:.2rem}
+.pg-pct{font-size:1.5rem;font-variant-numeric:tabular-nums;color:var(--mut)}
+.pg-pct.up{color:var(--ok)}.pg-pct.down{color:var(--bad)}
+.pg-title{font-size:.78rem;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:var(--bk)}
+.pg-card svg{width:100%;height:auto;display:block}
+.pg-grid{stroke:var(--line);stroke-width:1}
+.pg-avg{stroke:var(--mut);stroke-width:1.2;stroke-dasharray:4 4;opacity:.8}
+.pg-line{fill:none;stroke:var(--bk);stroke-width:2.5;stroke-linejoin:round;stroke-linecap:round}
+.pg-area{fill:var(--bk);opacity:.14}
+.pg-dot{fill:var(--card2);stroke:var(--bk);stroke-width:2.2}.pg-dot.last{fill:var(--bk)}
+.pg-bar{fill:var(--acc);opacity:.78}.pg-bar.last{opacity:1}
+.pg-val{fill:var(--ink);font-weight:700;font-variant-numeric:tabular-nums}
+.pg-ax{fill:var(--mut);font-size:9px}
+.pg-card .pnote{margin:.1rem 0 0}
+</style>
+<style>
+.delete-member{margin-top:.8rem}.delete-member summary{color:var(--bad);font-weight:700;cursor:pointer}
+.delete-member .danger{background:var(--bad);border-color:var(--bad);color:#2a0a0f}.delete-member .danger:disabled{opacity:.4}
+.danger-note{color:var(--bad);font-size:.85rem;line-height:1.4;margin:.4rem 0 .7rem}
+</style>
 </head>
 <body>
 <section class="portal" id="portal" aria-labelledby="portalTitle">
@@ -440,7 +464,7 @@ input[type=text]{width:100%;min-height:2.8rem;border:1px solid #46514a;backgroun
   <div id="timer" role="timer"><span>Descanso</span><output id="tt">0:00</output><button id="t15" type="button">+15s</button><button id="tx" type="button" aria-label="Parar">✕</button></div>
   <div class="fin"><div class="wrap">
     <button class="ibtn" id="moreBtn" type="button">⋯ Opciones</button>
-    <button class="ibtn pri" id="doneBtn" type="button" style="flex:2">Terminar y guardar</button>
+    <button class="ibtn pri" id="doneBtn" type="button" style="flex:2">Guardar entreno</button>
   </div></div>
 </div>
 <div id="toast" role="status"></div>
@@ -499,7 +523,8 @@ input[type=text]{width:100%;min-height:2.8rem;border:1px solid #46514a;backgroun
   </div>
   <div class="summary-actions">
     <button class="ibtn" id="skipSession" type="button">Omitir sesión</button>
-    <button class="ibtn pri" id="saveFromSummary" type="button" hidden>Finalizar y guardar</button>
+    <button class="ibtn pri" id="saveLater" type="button" hidden>Guardar y continuar más tarde</button>
+<button class="ibtn pri" id="saveFromSummary" type="button" hidden>Dar por terminado</button>
     <button class="ibtn pri" id="nextFromSummary" type="button" hidden>Siguiente sesión</button>
     <button class="ibtn" id="dClose" type="button">Cerrar</button>
   </div>
@@ -706,33 +731,72 @@ const validReps=value=>/^\d+$/.test(value)&&Number.isSafeInteger(Number(value));
 const num=v=>parseFloat(String(v).replace(',','.'))||0;
 
 /* ---------- temporizador ---------- */
-let end=0,tick,timerDismiss,audio;
+let end=0,tick,timerDismiss,audio,beepEl,wakeLock;
+const baseTitle=document.title;
+const beepUri=(()=>{
+const rate=8000,len=Math.floor(rate*1.2),buf=new ArrayBuffer(44+len*2),v=new DataView(buf);
+const put=(o,s)=>[...s].forEach((c,i)=>v.setUint8(o+i,c.charCodeAt(0)));
+put(0,'RIFF');v.setUint32(4,36+len*2,true);put(8,'WAVEfmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);
+v.setUint32(24,rate,true);v.setUint32(28,rate*2,true);v.setUint16(32,2,true);v.setUint16(34,16,true);put(36,'data');v.setUint32(40,len*2,true);
+for(let i=0;i<len;i++){const s=i/rate,p=s%.4,on=p<.25,env=on?Math.min(1,p/.01,(.25-p)/.03):0;v.setInt16(44+i*2,Math.sin(2*Math.PI*880*s)*.7*env*32767,true)}
+let bin='';new Uint8Array(buf).forEach(b=>bin+=String.fromCharCode(b));
+return 'data:audio/wav;base64,'+btoa(bin);
+})();
+function unlockAudio(){
+try{const Context=window.AudioContext||window.webkitAudioContext;if(Context){audio||=new Context();audio.resume().catch(()=>{})}}catch{}
+try{
+if(!beepEl){beepEl=new Audio(beepUri);beepEl.preload='auto'}
+if(!beepEl.dataset.ready){
+beepEl.dataset.ready='1';beepEl.muted=true;
+beepEl.play().then(()=>{beepEl.pause();beepEl.currentTime=0;beepEl.muted=false}).catch(()=>{delete beepEl.dataset.ready;beepEl.muted=false});
+}
+}catch{}
+}
+['pointerdown','touchend','keydown'].forEach(name=>document.addEventListener(name,unlockAudio,{passive:true}));
+function webBeep(){
+try{
+if(!audio||audio.state!=='running')return;
+[0,.4,.8].forEach(offset=>{
+const tone=audio.createOscillator(),gain=audio.createGain(),at=audio.currentTime+offset;
+tone.connect(gain);gain.connect(audio.destination);tone.frequency.value=880;
+gain.gain.setValueAtTime(.0001,at);gain.gain.exponentialRampToValueAtTime(.5,at+.02);gain.gain.exponentialRampToValueAtTime(.0001,at+.25);
+tone.onended=()=>tone.disconnect();tone.start(at);tone.stop(at+.3);
+});
+}catch{}
+}
+function ringTimer(){
+try{audio?.resume?.()}catch{}
+try{
+if(beepEl){beepEl.currentTime=0;const played=beepEl.play();played?.catch?.(webBeep);return}
+}catch{}
+webBeep();
+}
+async function keepAwake(){
+try{if(navigator.wakeLock&&!wakeLock){wakeLock=await navigator.wakeLock.request('screen');wakeLock.addEventListener('release',()=>{wakeLock=null})}}catch{}
+}
+function releaseAwake(){try{wakeLock?.release()}catch{}wakeLock=null}
 function startTimer(seconds){
-  clearInterval(tick);clearTimeout(timerDismiss);
-  try{
-    const Context=window.AudioContext||window.webkitAudioContext;
-    if(Context){audio||=new Context();audio.resume().catch(()=>{})}
-  }catch{}
-  end=Date.now()+seconds*1000;
-  $('#timer').className='on';tick=setInterval(updateTimer,250);updateTimer();
+clearInterval(tick);clearTimeout(timerDismiss);unlockAudio();
+end=Date.now()+seconds*1000;
+$('#timer').className='on';tick=setInterval(updateTimer,250);updateTimer();keepAwake();
 }
 function stopTimer(){
-  clearInterval(tick);clearTimeout(timerDismiss);end=0;$('#timer').className='';
+clearInterval(tick);clearTimeout(timerDismiss);end=0;$('#timer').className='';document.title=baseTitle;releaseAwake();
 }
 function updateTimer(){
-  const left=Math.ceil((end-Date.now())/1000);
-  if(left>0){
-    $('#tt').textContent=Math.floor(left/60)+':'+String(left%60).padStart(2,'0');
-    return;
-  }
-  clearInterval(tick);$('#tt').textContent='¡Ya!';$('#timer').className='on end';
-  navigator.vibrate?.([300,120,300]);
-  if(audio?.state==='running'){
-    const tone=audio.createOscillator();tone.connect(audio.destination);tone.frequency.value=880;
-    tone.onended=()=>tone.disconnect();tone.start();tone.stop(audio.currentTime+.35);
-  }
-  timerDismiss=setTimeout(stopTimer,4000);
+if(!end)return;
+const left=Math.ceil((end-Date.now())/1000);
+if(left>0){
+$('#tt').textContent=Math.floor(left/60)+':'+String(left%60).padStart(2,'0');
+return;
 }
+clearInterval(tick);$('#tt').textContent='¡Ya!';$('#timer').className='on end';
+document.title='⏱ ¡Descanso terminado!';
+navigator.vibrate?.([300,120,300,120,300]);
+ringTimer();
+timerDismiss=setTimeout(stopTimer,6000);
+}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&end){updateTimer();if(Date.now()<end)keepAwake()}});
 $('#t15').onclick=()=>startTimer(Math.max(0,Math.ceil((end-Date.now())/1000))+15);
 $('#tx').onclick=stopTimer;
 const openTimer=()=>$('#timerDialog').showModal();
@@ -958,6 +1022,74 @@ if(n<=8||i%2===0||i===n-1)s+='<text x="'+X(i)+'" y="'+(H-8)+'" text-anchor="midd
 s+='</svg>';box.insertAdjacentHTML('beforeend',s);
 el(box,'p','pnote',cur.note+(n<2?' Registra otra semana para ver tu evolución.':''));};
 draw()}
+function progressSessions(rows){
+const g=new Map();
+for(const r of rows){
+if(!r.done||!validWeight(r.kg))continue;
+const kg=num(r.kg);if(!(kg>0))continue;
+const reps=validReps(r.actual)?Number(r.actual):0;
+const k=r.cycle+':'+r.w+':'+r.dayName,s=g.get(k)||{w:r.w,max:0,rm:0,vol:0};
+s.max=Math.max(s.max,kg);
+if(reps>0){s.vol+=kg*reps;s.rm=Math.max(s.rm,kg*(1+reps/30))}
+g.set(k,s);
+}
+return [...g.values()].slice(-12);
+}
+const pgFmt=v=>Number(v).toLocaleString('es',{maximumFractionDigits:v>=100?0:1});
+const pgLab=(v,n)=>n>8&&v>=1000?(v/1000).toLocaleString('es',{maximumFractionDigits:2})+'k':pgFmt(v);
+function pgSvg(vals,kind,label){
+const n=vals.length,W=340,H=200,L=12,R=12,T=30,B=26;
+const lo=Math.min(...vals),hi=Math.max(...vals),avg=vals.reduce((a,b)=>a+b,0)/n;
+let y0,y1;
+if(kind==='bar'){y0=0;y1=hi*1.15||1}else{const sp=(hi-lo)||Math.max(hi*.05,1);y0=lo-sp*.7;y1=hi+sp*.6}
+const Y=v=>T+(H-T-B)*(1-(v-y0)/(y1-y0));
+const X=i=>kind==='bar'?L+(W-L-R)*(i+.5)/n:(n>1?L+16+(W-L-R-32)*i/(n-1):W/2);
+const bw=Math.min(24,(W-L-R)/n*.64),fs=n>9?9:10.5;
+let s='<svg viewBox="0 0 '+W+' '+H+'" role="img" aria-label="'+label+'">';
+for(const f of [1/3,2/3]){const y=T+(H-T-B)*f;s+='<line x1="'+L+'" x2="'+(W-R)+'" y1="'+y+'" y2="'+y+'" class="pg-grid"/>'}
+if(kind==='bar'){
+vals.forEach((v,i)=>{s+='<rect x="'+(X(i)-bw/2)+'" y="'+Y(v)+'" width="'+bw+'" height="'+(H-B-Y(v))+'" rx="4" class="pg-bar'+(i===n-1?' last':'')+'"/>'});
+}else if(n>1){
+const pts=vals.map((v,i)=>X(i)+','+Y(v)).join(' ');
+s+='<polygon points="'+X(0)+','+(H-B)+' '+pts+' '+X(n-1)+','+(H-B)+'" class="pg-area"/><polyline points="'+pts+'" class="pg-line"/>';
+}
+s+='<line x1="'+L+'" x2="'+(W-R)+'" y1="'+Y(avg)+'" y2="'+Y(avg)+'" class="pg-avg"/>';
+vals.forEach((v,i)=>{
+if(kind==='line')s+='<circle cx="'+X(i)+'" cy="'+Y(v)+'" r="'+(i===n-1?5:3.5)+'" class="pg-dot'+(i===n-1?' last':'')+'"/>';
+s+='<text x="'+X(i)+'" y="'+(Y(v)-(kind==='line'?10:6))+'" text-anchor="middle" class="pg-val" font-size="'+fs+'">'+pgLab(v,n)+'</text>';
+s+='<text x="'+X(i)+'" y="'+(H-9)+'" text-anchor="middle" class="pg-ax">'+(i+1)+'</text>';
+});
+return s+'</svg>';
+}
+function drawProgress(content,rows){
+const all=progressSessions(rows),name=rows[0]?.name||'';
+const withReps=all.filter(s=>s.rm>0),ses=withReps.length?withReps:all;
+const head=el(content,'div','pg-head');
+el(head,'h3','','Así estás mejorando tu '+name);
+if(!ses.length){
+el(head,'p','','Anota el peso de cada serie y márcala como hecha para ver tu progresión.');
+return;
+}
+el(head,'p','','Basado en tus últimas '+ses.length+(ses.length===1?' sesión':' sesiones'));
+const card=(title,kind,key,note)=>{
+const vals=ses.map(s=>Math.round(s[key]*10)/10),n=vals.length;
+const pct=n>1&&vals[0]?Math.round((vals.at(-1)-vals[0])/vals[0]*100):null;
+const box=el(content,'section','pg-card'),top=el(box,'div','pg-top');
+if(pct!==null)el(top,'b','pg-pct '+(pct>0?'up':pct<0?'down':''),(pct>0?'+':'')+pct+'%');
+el(top,'span','pg-title',title);
+box.insertAdjacentHTML('beforeend',pgSvg(vals,kind,title+': de '+pgFmt(vals[0])+' a '+pgFmt(vals.at(-1))+' en '+n+(n===1?' sesión':' sesiones')));
+const avg=vals.reduce((a,b)=>a+b,0)/n;
+el(box,'p','pnote',note+(n>1?' Línea discontinua: media ('+pgFmt(avg)+').':' Con 2 sesiones verás la tendencia.'));
+};
+if(withReps.length){
+card('1RM proyectado','line','rm','Fuerza máxima estimada (Epley) con tu mejor serie de cada sesión.');
+card('Tonelaje total','bar','vol','Kilos × repeticiones de todas tus series de cada sesión.');
+}else{
+card('Peso máximo','line','max','La carga más alta que moviste en cada sesión. Anota las repeticiones hechas para ver también el 1RM y el tonelaje.');
+}
+el(content,'p','pnote','Abajo, el número de sesión: 1 es la más antigua.');
+}
+
 function openHistory(profileName,routines,initialExercise){
   const picker=$('#historyPicker'), select=$('#historyExercise'), content=$('#historyContent');
   const dialog=$('#historyDialog');
@@ -993,15 +1125,7 @@ function openHistory(profileName,routines,initialExercise){
       el(content,'p','','Aún no hay series completadas con peso o repeticiones registradas.');
       return;
     }
-    const points=measuredWeeks(rows);
-    const peaks=points.filter(point=>point.max!==null);
-    el(content,'p','history-summary','Tu progreso en este ejercicio');
-    if(peaks.length>1){
-      const difference=Math.round((peaks.at(-1).max-peaks[0].max)*1000)/1000;
-      const change=(difference>0?'+':'')+difference.toLocaleString('es');
-      el(content,'p','','Primera a última semana registrada: '+change+' kg.');
-    }
-    drawChart(content,points);
+    drawProgress(content,rows);
     const table=el(content,'table','history-table');
     el(table,'caption','','Series registradas');
     const header=el(el(table,'thead'),'tr');
@@ -1903,7 +2027,7 @@ $('#toggleSessionClock').onclick=()=>{
 };
 function renderSessionAction(){
   const state=sessionState(week,day);
-  $('#doneBtn').textContent=state==='omitida'?'Ver sesión omitida':state==='terminada'?'Ver resumen':'Finalizar y guardar';
+  $('#doneBtn').textContent=state==='omitida'?'Ver sesión omitida':state==='terminada'?'Ver resumen':'Guardar entreno';
   renderSessionClock();
 }
 function saveSessionState(value){
@@ -1929,8 +2053,7 @@ $('#sessionComment').oninput=event=>{
 $('#skipSession').onclick=()=>{
   if(!sessionScheduled(week,day))return;
   const state=sessionState(week,day);
-  if(state==='terminada')return;
-  if(saveSessionState(state==='omitida'?'':'omitida:'+new Date().toISOString()))openSummary();
+  if(saveSessionState(state==='omitida'||state==='terminada'?'':'omitida:'+new Date().toISOString()))openSummary();
 };
 function openSummary(){
   const rows=sessionRows(week,day,false);
@@ -1940,7 +2063,7 @@ function openSummary(){
   const volume=measured.reduce((total,row)=>total+num(row.kg)*Number(row.actual),0);
   const maxKg=Math.max(0,...done.map(row=>num(row.kg)));
   const state=sessionState(week,day);
-  $('#summaryTitle').textContent=state==='terminada'?'Sesión guardada':'Resumen del entreno';
+  $('#summaryTitle').textContent=state==='terminada'?'Sesión guardada':state==='omitida'?'Resumen del entreno':'Guardar entreno';
   $('#dsub').textContent=(member()?member()+' · ':'')+'Semana '+(week+1)+' · '+namesFor(week)[day]+(state==='omitida'?' · Omitida':'');
   const recorded=durationRecord(week,day);
   const duration=durationText(recorded?recorded.target:targetFor(week,day),recorded?.seconds);
@@ -1948,16 +2071,19 @@ function openSummary(){
   $('#summaryDuration').textContent=duration;
   $('#sessionComment').value=rd(commentKey(week,day))||'';
   $('#sessionCommentBox').hidden=!sessionScheduled(week,day);
-  $('#skipSession').hidden=!sessionScheduled(week,day)||state==='terminada';
-  $('#skipSession').textContent=state==='omitida'?'Reabrir sesión':'Omitir sesión';
+  $('#skipSession').hidden=!sessionScheduled(week,day);
+  $('#skipSession').textContent=state==='omitida'||state==='terminada'?'Reabrir sesión':'Omitir sesión';
   $('#stats').innerHTML='<div class="stat"><b>'+done.length+'/'+rows.length+'</b><span>Series hechas'+(omitted?' · '+omitted+' omitidas':'')+'</span></div><div class="stat"><b>'+(measured.length?volume.toLocaleString('es'):'—')+'</b><span>Volumen registrado (kg)</span></div><div class="stat"><b>'+maxKg+'</b><span>Peso máx. (kg)</span></div>';
   $('#saveFromSummary').hidden=!!state||!sessionScheduled(week,day);
+$('#saveLater').hidden=!!state||!sessionScheduled(week,day);
   $('#nextFromSummary').hidden=!state||!nextSession();
   if(!$('#dlg').open)$('#dlg').showModal()
 }
 const fn=(x)=>'entreno_'+slug(member())+x;
 function finishWorkout(){
-  if(sessionScheduled(week,day)&&!sessionState(week,day)){
+if(sessionScheduled(week,day)&&!sessionState(week,day)){
+const pending=sessionRows(week,day,false).filter(r=>!r.done&&!r.omitted).length;
+if(pending&&!confirm('Te faltan '+pending+(pending===1?' serie':' series')+' por hacer.\n\n¿Finalizar el entreno igualmente? Podrás reabrirlo desde el resumen.'))return;
     const clock=readSessionClock(), now=Date.now(), target=targetFor(week,day);
     const duration={seconds:clock?Math.floor(elapsedSessionMs(clock,now)/1000):null,target};
     const key=durationKey(week,day);
@@ -1970,8 +2096,16 @@ function finishWorkout(){
   }
   openSummary();
 }
-$('#doneBtn').onclick=finishWorkout;
+$('#doneBtn').onclick=openSummary;
 $('#saveFromSummary').onclick=finishWorkout;
+$('#saveLater').onclick=()=>{
+const clock=readSessionClock();
+if(clock&&clock.startedAt!==null)sv(clockKey(week,day),JSON.stringify({elapsed:elapsedSessionMs(clock),startedAt:null}));
+rememberSession(week,day);
+$('#dlg').close();
+renderSessionClock();renderResume();
+toast('Entreno guardado. Puedes continuar cuando quieras.');
+};
 $('#moreBtn').onclick=openSummary;$('#dClose').onclick=()=>$('#dlg').close();
 $('#aSes').onclick=()=>save(fn('_S'+(week+1)+'_D'+(day+1)+'.csv'),csv(exportRows(week,day)),'text/csv');
 $('#aAll').onclick=()=>save(fn('_registro-completo.csv'),csv(allRows()),'text/csv');
@@ -2363,7 +2497,22 @@ function onlineStore(config) {
         throw error;
       }
     },
-    async createInvitation(name,email) {
+    async deleteMember(memberId) {
+if(signedInProfile?.role!=='trainer')throw new Error('Solo la entrenadora puede eliminar a un socio.');
+try {
+await authorized('/functions/v1/gym-delete-member',{method:'POST',body:{memberId}});
+} catch(error) {
+const messages={
+member_not_found:'Ese socio ya no existe o no está asignado a tu cuenta.',
+trainer_only:'Solo la entrenadora puede eliminar a un socio.',
+delete_blocked:'No se pudo eliminar: el socio tiene datos vinculados. No se ha borrado nada.',
+could_not_delete:'No se pudo eliminar al socio. No se ha borrado nada.'
+};
+if(messages[error.code])throw new Error(messages[error.code]);
+throw error;
+}
+},
+async createInvitation(name,email) {
       if(signedInProfile?.role!=='trainer')throw new Error('Solo la entrenadora puede invitar a un socio.');
       try {
         const invite=await authorized('/functions/v1/gym-invitation',{method:'POST',body:{name,email}});
@@ -5110,6 +5259,7 @@ function coachMemberCards(container,account,members,openMember){
   draw();
   return {
     add(member){summaries.set(member.id,{plan:null});search.value='';draw();},
+remove(memberId){summaries.delete(memberId);photos.delete(memberId);if(selected===memberId)selected='';draw();},
     select(memberId){
       selected=memberId;
       for(const [id,{card}] of currentCards){
@@ -5146,6 +5296,32 @@ async function home() {
     content.insertBefore(agenda,area);
     const cards=coachMemberCards(cardsArea,account,members,openMember);
     selection.refresh=coachReview(review,account,members,coachAgenda(agenda,openMember),cards.update,openMember);
+{
+let lastAuto=Date.now();
+const autoRefresh=async()=>{
+if(profile!==account||document.hidden||Date.now()-lastAuto<25000)return;
+lastAuto=Date.now();
+try{
+const fresh=await store.members(account.id);
+if(profile!==account)return;
+for(const member of fresh){
+if(!members.some(item=>item.id===member.id)){members.push(member);cards.add(member)}
+}
+for(const member of [...members]){
+if(fresh.some(item=>item.id===member.id))continue;
+members.splice(members.indexOf(member),1);
+cards.remove(member.id);
+if(selection.value===member.id){selection.value='';editing=null;editor.replaceChildren()}
+}
+}catch{}
+selection.refresh?.();
+};
+clearInterval(window.apoloAutoRefresh);
+window.apoloAutoRefresh=setInterval(autoRefresh,90000);
+document.removeEventListener('visibilitychange',window.apoloAutoVisible);
+window.apoloAutoVisible=()=>{if(!document.hidden)autoRefresh()};
+document.addEventListener('visibilitychange',window.apoloAutoVisible);
+}
     const library=element(content,'div');
     content.insertBefore(library,area);
     const templates=showTemplateLibrary(library,account,members);
@@ -5210,6 +5386,45 @@ async function home() {
       });
     }
     if(!config.demo){
+const danger=element(area,'details',undefined,'delete-member');
+element(danger,'summary','Eliminar socio');
+const form=element(danger,'form');
+const who=field(form,'Socio a eliminar','select');
+const typed=field(form,'Escribe su nombre para confirmar','input');
+typed.autocomplete='off';typed.maxLength=120;
+element(form,'p','Se borra para siempre su cuenta, su rutina, su historial, sus registros, su foto y sus vídeos. No se puede deshacer y no hay copia de seguridad. Si quieres conservar su historial, descárgalo antes.','danger-note');
+const submit=button(form,'Eliminar definitivamente',null,true);
+submit.type='submit';submit.classList.add('danger');submit.disabled=true;
+const norm=value=>value.trim().toLocaleLowerCase('es');
+const target=()=>members.find(item=>item.id===who.value);
+const check=()=>{const member=target();submit.disabled=!member||norm(typed.value)!==norm(member.name)};
+function fillDelete(){
+const keep=who.value;
+who.replaceChildren();
+option(who,'','Selecciona un socio');
+for(const member of [...members].sort((a,b)=>a.name.localeCompare(b.name,'es')))option(who,member.id,member.name);
+who.value=members.some(member=>member.id===keep)?keep:'';
+check();
+}
+who.addEventListener('change',()=>{typed.value='';check()});
+typed.addEventListener('input',check);
+danger.addEventListener('toggle',()=>{if(danger.open)fillDelete()});
+form.addEventListener('submit',event=>{
+event.preventDefault();
+const member=target();
+if(!member||norm(typed.value)!==norm(member.name))return;
+run(submit,async()=>{
+await store.deleteMember(member.id);
+members.splice(members.findIndex(item=>item.id===member.id),1);
+if(selection.value===member.id){selection.value='';editing=null;editor.replaceChildren()}
+cards.remove(member.id);
+selection.refresh?.();
+form.reset();fillDelete();danger.open=false;
+message(member.name+' ha sido eliminado.');
+});
+});
+}
+if(!config.demo){
       const panel=element(area,'details');
       element(panel,'summary','Invitar socio');
       const form=element(panel,'form');
