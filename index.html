@@ -88,7 +88,11 @@ main{padding:.9rem 0 8rem}
 .session-comment textarea{resize:vertical}
 .summary-actions{display:flex;justify-content:flex-end;gap:.45rem;flex-wrap:wrap;margin-top:.8rem}
 @media print{.resume-card{display:none!important}}
-.sync-status{margin:-.35rem 0 .7rem;color:var(--mut);font-size:.78rem}
+.sync-status{margin:-.35rem 0 .7rem;color:var(--mut);font-size:.85rem}
+.summary-sync{padding:.55rem .65rem;border:1px solid var(--line);border-radius:.5rem;font-size:.88rem}
+.summary-sync[data-state=saved]{color:var(--ok)}
+.summary-sync[data-state=pending]{color:var(--mut)}
+.summary-sync[data-state=error]{color:var(--bad)}
 .tracking-session{padding:.6rem 0;border-top:1px solid var(--line)}
 .tracking-session summary{justify-content:space-between;gap:.75rem}
 .tracking-session summary strong{color:var(--ink)}
@@ -525,6 +529,7 @@ input[type=text]{width:100%;min-height:2.8rem;border:1px solid #46514a;backgroun
 
 <dialog id="dlg" aria-labelledby="summaryTitle"><h2 id="summaryTitle">Resumen del entreno</h2><p id="dsub"></p>
   <p id="summaryDuration" hidden></p>
+  <p id="summarySync" class="summary-sync" role="status" hidden></p>
   <div class="stats" id="stats"></div>
   <label class="session-comment" id="sessionCommentBox">Comentario final para tu entrenadora <small>(opcional)</small>
     <textarea id="sessionComment" maxlength="2000" rows="3" placeholder="Ej. Omití una serie por falta de tiempo"></textarea>
@@ -624,7 +629,15 @@ const programPrefix=(namespace,id)=>'kukis-app:'+namespace+':'+id+':';
 const cyclePrefix=id=>id?'ciclo:'+id+':':'';
 let currentRoutine, loadArchived, accountNamespace, accountId, accountVideos;
 const rd=key=>readRecord(PFX,key);
-let journalChange;
+let journalChange, workoutSyncStatus='';
+function updateSummarySync() {
+  const box=$('#summarySync');
+  let status=workoutSyncStatus;
+  if(!journalChange)status='Guardado en este dispositivo';
+  box.hidden=!status;
+  box.textContent=status;
+  box.dataset.state=/^No se pudo/.test(status)?'error':/^Guardado/.test(status)?'saved':'pending';
+}
 const sv=(k,v)=>{
   try{
     if(v===''||v==null)localStorage.removeItem(PFX+k);
@@ -1536,11 +1549,13 @@ function sessionScheduled(w,d){
 }
 
 function rememberSession(w,d){
-  if(!sessionScheduled(w,d)||sessionState(w,d))return;
+  if(!sessionScheduled(w,d)||sessionState(w,d))return false;
   const current=sessionCoordinate(w,d);
   if(rd(activeSessionKey)!==current){
-    if(sv(activeSessionKey,current))renderResume();
+    if(!sv(activeSessionKey,current))return false;
+    renderResume();
   }
+  return true;
 }
 function nextSession(lookForRecordedProgress=false){
   const saved=rd(activeSessionKey),today=calendarToday();
@@ -1552,17 +1567,17 @@ function nextSession(lookForRecordedProgress=false){
       const started=saved===sessionCoordinate(w,d);
       const recorded=lookForRecordedProgress&&(sessionRows(w,d,true).length>0||!!rd(commentKey(w,d)));
       const location={week:w,day:d,date,inProgress:started||recorded};
+      if(started)return location;
       pending??=location;
-      if(started||(recorded&&!inProgress))inProgress=location;
+      if(recorded&&!inProgress)inProgress=location;
       if(date===today){
-        if(started)return location;
-        if(!todaySession||recorded)todaySession=location;
+        todaySession??=location;
       }else if(date&&date>today&&(!upcoming||date<upcoming.date)){
         upcoming=location;
       }
     }
   }
-  return todaySession||inProgress||upcoming||pending;
+  return inProgress||todaySession||upcoming||pending;
 }
 function renderResume(){
   const next=nextSession(),action=$('#resumeButton');
@@ -1577,8 +1592,9 @@ function renderResume(){
   const context=[phase,'Semana '+(next.week+1),'Día '+dayNumber(next.week,next.day)].filter(Boolean).join(' · ');
   if(next.inProgress||next.date===today){
     $('#resumeTitle').textContent=(next.inProgress?'En curso':'Hoy')+' · '+name;
-    $('#resumeTarget').textContent=context;
-    action.textContent=next.inProgress?'Continuar entreno':'Abrir entreno';
+    const series=next.inProgress?sessionRows(next.week,next.day,false).find(row=>row.n&&!row.done&&!row.omitted):null;
+    $('#resumeTarget').textContent=[context,series&&'Siguiente: '+series.name+' · Serie '+series.n].filter(Boolean).join(' · ');
+    action.textContent=next.inProgress?'Continuar entreno':'Empezar entreno';
   }else{
     const future=next.date&&next.date>today;
     const doneToday=future&&W().some((plan,w)=>plan.days.some((_,d)=>
@@ -1740,11 +1756,18 @@ function continueSession(){
   const next=nextSession();
   if(!next)return;
   if($('#dlg').open)$('#dlg').close();
+  const starting=!next.inProgress&&(!next.date||next.date<=calendarToday());
+  if(starting&&!rememberSession(next.week,next.day))return toast('No se pudo guardar el inicio del entreno');
   go(next.week,next.day,false);
-  const target=next.inProgress?$('#exercises .sr[data-done="false"]:not([data-skipped="true"])'):null;
-  if(target)target.dataset.resume='true';
+  const target=next.inProgress||starting?$('#exercises .sr[data-done="false"]:not([data-skipped="true"])'):null;
+  if(target){
+    target.dataset.resume='true';
+    target.tabIndex=-1;
+    target.focus({preventScroll:true});
+  }else{
+    $('#hero h1').focus({preventScroll:true});
+  }
   (target||$('#hero')).scrollIntoView({behavior:'smooth',block:target?'center':'start'});
-  $('#hero h1').focus({preventScroll:true});
 }
 $('#resumeButton').onclick=continueSession;
 $('#resumeCalendar').onclick=()=>{
@@ -1817,6 +1840,8 @@ function seriesCoachNote(exercise){
   return note.endsWith('\n'+suffix)?note.slice(0,-suffix.length-1):note;
 }
 function setRow(list,e,k,name,n,rest){const row=el(list,'div','sr'),prev=previousSeries(week,day,name,n);
+  row.setAttribute('role','group');
+  row.setAttribute('aria-label',name+' · Serie '+n);
   if(hasPrescribedSeries(e)){
     const target=prescribedSeries(e,n);
     if(target)el(row,'div','series-prescribed','Pauta '+n+' · '+target);
@@ -2113,7 +2138,8 @@ function openSummary(){
   const volume=measured.reduce((total,row)=>total+num(row.kg)*Number(row.actual),0);
   const maxKg=Math.max(0,...done.map(row=>num(row.kg)));
   const state=sessionState(week,day);
-  $('#summaryTitle').textContent=state==='terminada'?'Sesión guardada':state==='omitida'?'Resumen del entreno':'Guardar entreno';
+  $('#summaryTitle').textContent=state==='terminada'?'Resumen del entreno':state==='omitida'?'Resumen del entreno':'Guardar entreno';
+  updateSummarySync();
   $('#dsub').textContent=(member()?member()+' · ':'')+'Semana '+(week+1)+' · '+namesFor(week)[day]+(state==='omitida'?' · Omitida':'');
   const recorded=durationRecord(week,day);
   const duration=durationText(recorded?recorded.target:targetFor(week,day),recorded?.seconds);
@@ -2150,11 +2176,13 @@ $('#doneBtn').onclick=openSummary;
 $('#saveFromSummary').onclick=finishWorkout;
 $('#saveLater').onclick=()=>{
 const clock=readSessionClock();
-if(clock&&clock.startedAt!==null)sv(clockKey(week,day),JSON.stringify({elapsed:elapsedSessionMs(clock),startedAt:null}));
-rememberSession(week,day);
+if(clock&&clock.startedAt!==null&&!sv(clockKey(week,day),JSON.stringify({elapsed:elapsedSessionMs(clock),startedAt:null}))){
+  return toast('No se pudo guardar el cronómetro');
+}
+if(!rememberSession(week,day))return toast('No se pudo guardar el punto de continuación');
 $('#dlg').close();
 renderSessionClock();renderResume();
-toast('Entreno guardado. Puedes continuar cuando quieras.');
+toast(journalChange&&workoutSyncStatus?workoutSyncStatus:'Guardado en este dispositivo');
 };
 $('#moreBtn').onclick=openSummary;$('#dClose').onclick=()=>$('#dlg').close();
 $('#aSes').onclick=()=>save(fn('_S'+(week+1)+'_D'+(day+1)+'.csv'),csv(exportRows(week,day)),'text/csv');
@@ -2258,9 +2286,11 @@ window.KukisWorkout={
   },
   trackChanges(callback){journalChange=callback;},
   syncStatus(value){
+    workoutSyncStatus=value;
     $('#syncStatus').hidden=value==='';
     $('#syncStatus').textContent=value;
-    $('#syncNow').hidden=value==='';
+    $('#syncNow').hidden=value===''||value==='Guardado y sincronizado'||value==='Sincronizando…';
+    if($('#dlg').open)updateSummarySync();
   },
   close(){
     shownCalendarWeek=null;
@@ -2857,6 +2887,7 @@ function trainingSync(store, storage, id, onStatus) {
   const readyKey = prefix + 'training-sync-ready';
   const clockKey = prefix + 'training-sync-clock';
   let autoTimer, active, closed = false, lastTimestamp = 0;
+  const unstored = new Map();
   const keys = () => Array.from({length: storage.length}, (_, index) => storage.key(index));
   const pending = () => keys().filter(key => key?.startsWith(queuedPrefix)).map(key => [key, storage.getItem(key)]).filter(([,raw]) => raw !== null);
   const status = value => { if (!closed) onStatus(value); };
@@ -2918,12 +2949,17 @@ function trainingSync(store, storage, id, onStatus) {
       status('Sincronizando…');
       try {
         initialize();
+        for(const [key,{value,timestamp}] of unstored){
+          queue(key,value,timestamp);
+          unstored.delete(key);
+        }
         await push();
         const changed = refresh && !closed ? await refreshLocal() : false;
-        status(pending().length ? 'Cambios pendientes de sincronizar' : 'Registro sincronizado');
+        status(pending().length ? 'Guardado en este dispositivo · pendiente de sincronizar' : 'Guardado y sincronizado');
         return changed;
       } catch {
-        status('Registro local · sincronización pendiente');
+        status(unstored.size ? 'No se pudo preparar la sincronización. Revisa el almacenamiento del dispositivo.' :
+          'Guardado en este dispositivo · pendiente de sincronizar');
         return false;
       }
     })();
@@ -2939,11 +2975,13 @@ function trainingSync(store, storage, id, onStatus) {
         lastTimestamp = Math.max(Date.now(), lastTimestamp + 1, Number(storage.getItem(clockKey) || 0) + 1);
         storage.setItem(clockKey, String(lastTimestamp));
         queue(key, value, lastTimestamp);
+        unstored.delete(key);
       } catch {
-        status('El dispositivo no pudo guardar el cambio para sincronizarlo');
+        unstored.set(key,{value,timestamp:lastTimestamp});
+        status('No se pudo preparar la sincronización. Revisa el almacenamiento del dispositivo.');
         return;
       }
-      status('Cambios pendientes de sincronizar');
+      status('Guardado en este dispositivo · pendiente de sincronizar');
       clearTimeout(autoTimer);
       autoTimer = setTimeout(() => flush(), 650);
     },
@@ -6003,7 +6041,7 @@ syncControl.addEventListener('click', () => {
   run(syncControl,loadWorkout);
 });
 window.addEventListener('online', () => {memberSync?.flush();});
-for(const id of ['doneBtn','saveFromSummary','skipSession'])document.getElementById(id).addEventListener('click', () => {memberSync?.flush();});
+for(const id of ['doneBtn','saveFromSummary','saveLater','skipSession'])document.getElementById(id).addEventListener('click', () => {memberSync?.flush();});
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden && profile?.role === 'member' && !document.querySelector('#workout dialog[open], #historyDialog[open], #trackingDialog[open], #profilePhotoDialog[open], #seriesVideoDialog[open], #companionsDialog[open]') &&
       !document.getElementById('workout').hidden) run(reload, loadWorkout);
