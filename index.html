@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#0d0f0e">
+<meta name="theme-color" content="#080a12">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>GYM APOLO</title>
 <meta name="apple-mobile-web-app-title" content="GYM APOLO">
@@ -204,6 +204,11 @@ dialog h2{margin:0 0 .2rem;font-size:1.25rem}dialog p{color:var(--mut);font-size
 input[type=text]{width:100%;min-height:2.8rem;border:1px solid #46514a;background:#0d0f0e;color:var(--ink);border-radius:.6rem;padding:0 .7rem;font:inherit}
 :focus-visible{outline:3px solid #72a8fe;outline-offset:2px}
 @media print{body{background:#fff;color:#000}.top,.fin,#timer,.chips,.lbl,.ibtn,details,dialog{display:none!important}.hero,.ex{background:#fff;color:#000;border:1px solid #999;break-inside:avoid}.m,.sr,.kg{background:#fff;color:#000}.kg{border:1px solid #666}.chk{border-color:#000}.hero p,.pct{color:#333}}
+.progress-stat.wide{grid-column:1/-1}.progress-tabs{display:flex;gap:.4rem;margin:.2rem 0 .5rem}.progress-tabs button,.progress-range button{min-height:44px;border:1px solid var(--line);background:var(--card2);color:var(--ink);cursor:pointer}
+.progress-tabs button{flex:1;border-radius:.7rem;font-weight:700}.progress-tabs button[aria-pressed=true]{background:var(--progress-blue);border-color:var(--progress-blue);color:#10131a}
+.progress-range{display:flex;gap:.35rem;flex-wrap:wrap;margin-bottom:.5rem}.progress-range button{padding:0 .8rem;border-radius:999px;font-size:.85rem}.progress-range button[aria-pressed=true]{border-color:var(--progress-gold);font-weight:750;background:#3a3420}
+.progress-band{fill:var(--bk);opacity:.16}.progress-bandname{font-size:9px;font-weight:700;fill:var(--bk)}.progress-first{stroke:var(--mut);stroke-dasharray:4 4}.progress-record{fill:none;stroke:var(--progress-gold);stroke-width:2.5}.progress-recordtext{font-size:9px;font-weight:700;fill:var(--progress-gold)}
+.progress-blocks{list-style:none;margin:.4rem 0 0;padding:0}.progress-blocks li{display:flex;justify-content:space-between;align-items:center;gap:.5rem;padding:.5rem 0;border-top:1px solid var(--line)}
 </style>
 <style>
 [hidden] { display: none !important; }
@@ -427,6 +432,12 @@ input[type=text]{width:100%;min-height:2.8rem;border:1px solid #46514a;backgroun
 .delete-member{margin-top:.8rem}.delete-member summary{color:var(--bad);font-weight:700;cursor:pointer}
 .delete-member .danger{background:var(--bad);border-color:var(--bad);color:#2a0a0f}.delete-member .danger:disabled{opacity:.4}
 .danger-note{color:var(--bad);font-size:.85rem;line-height:1.4;margin:.4rem 0 .7rem}
+</style>
+<style id="colores-vivos-2">
+:root{--bg:#080a12;--card:#121828;--card2:#1a2238;--line:#2a3558;--ink:#ffffff;--mut:#a9b6d6;--acc:#ffe600;--ok:#16e58a;--bad:#ff4d6a;--progress-gold:#ffe600;--progress-blue:#2f9bff}
+[data-theme=accumulation]{--bk:#2f9bff}[data-theme=intensification]{--bk:#16e58a}[data-theme=fatigue]{--bk:#ff4d6a}[data-theme=deload]{--bk:#b074ff}
+.ibtn.pri{box-shadow:0 0 18px #ffe60055}
+.hero{background:linear-gradient(160deg,color-mix(in srgb,var(--bk) 34%,#080a12),var(--card) 75%)}
 </style>
 </head>
 <body>
@@ -818,7 +829,7 @@ if(left>0){
 $('#tt').textContent=Math.floor(left/60)+':'+String(left%60).padStart(2,'0');
 return;
 }
-clearInterval(tick);$('#tt').textContent='¡Ya!';$('#timer').className='on end';
+end=0;clearInterval(tick);$('#tt').textContent='¡Ya!';$('#timer').className='on end';
 document.title='⏱ ¡Descanso terminado!';
 navigator.vibrate?.([300,120,300,120,300]);
 ringTimer();
@@ -837,14 +848,19 @@ document.querySelectorAll('#timerDialog [data-seconds]').forEach(button=>{
 /* ---------- datos de series ---------- */
 function previousSeries(w,d,name,n){
   const id=dayId(w,d), weeks=W();
+  const exerciseName=name.toLocaleLowerCase('es');
   for(let i=w-1;i>=0;i--){
-    const previous=weeks[i].dayIds?.indexOf(id)??id-1;
-    if(previous<0||!weeks[i].days[previous])continue;
-    const key=exKey(i,previous,name)+':'+n;
-    if(rd('serie-hecha:'+key)==='omitida')continue;
-    const kg=rd('peso-serie:'+key)||'';
-    const reps=rd('reps-serie:'+key)||'';
-    if(kg||validReps(reps))return {week:i,kg,reps:validReps(reps)?reps:''};
+    const candidates=weeks[i].days.map((exercises,index)=>({exercises,index,id:dayId(i,index,weeks)}))
+      .filter(({exercises})=>exercises.some(exercise=>!exercise.skipped&&!exercise.warmup&&Number(exercise.sets)>=n&&
+        exercise.labels.some(label=>label.toLocaleLowerCase('es')===exerciseName)))
+      .sort((a,b)=>Number(b.id===id)-Number(a.id===id));
+    for(const {index} of candidates){
+      const key=exKey(i,index,name)+':'+n;
+      if(rd('serie-hecha:'+key)==='omitida')continue;
+      const kg=rd('peso-serie:'+key)||'';
+      const reps=rd('reps-serie:'+key)||'';
+      if(kg||validReps(reps))return {week:i,kg,reps:validReps(reps)?reps:''};
+    }
   }
   return null;
 }
@@ -1115,8 +1131,12 @@ function drawProgressGraph(parent,points,{title,note,value,bars=false}){
   }
   select(items.length-1);
 }
+const progressMetrics=[['Peso',p=>p.top?.weight],['Volumen',p=>p.volume],['1RM',p=>p.estimate]];
+const progressRanges=[['10','Últimas 10'],['bloque','Este bloque'],['todo','Toda la rutina']];
+const progressBlockId=p=>(p.cycle??'')+'|'+(p.phase?.name??'');
 function drawExerciseProgress(content,points){
   const latest=points.at(-1);
+  const first=points.find(point=>point.top);
   const record=points.filter(point=>point.top).reduce((best,point)=>!best||
     point.top.weight>best.top.weight||
     (point.top.weight===best.top.weight&&(point.top.reps??-1)>(best.top.reps??-1))?point:best,null);
@@ -1131,17 +1151,139 @@ function drawExerciseProgress(content,points){
       progressBlock(card,point);
     }
   }
-  drawProgressGraph(content,points,{
-    title:'Peso por sesión',note:'La serie con mayor carga de cada sesión.',value:point=>point.top?.weight,
+  if(first&&latest.top&&first!==latest&&first.top.weight>0){
+    const diff=latest.top.weight-first.top.weight,percent=Math.round(diff/first.top.weight*100);
+    const card=el(summary,'div','progress-stat wide');
+    el(card,'span','','Desde la primera sesión');
+    el(card,'strong','',(diff>0?'+':'')+progressNumber.format(diff)+' kg ('+(percent>0?'+':'')+percent+' %)');
+  }
+  const panel=el(content,'section','progress-card');
+  let metric=0,range='todo';
+  const tabs=el(panel,'div','progress-tabs');
+  const ranges=el(panel,'div','progress-range');
+  const chart=el(panel,'div');
+  const tabButtons=progressMetrics.map(([label],index)=>{
+    const button=el(tabs,'button','',label);
+    button.type='button';
+    button.onclick=()=>{metric=index;draw();};
+    return button;
   });
-  drawProgressGraph(content,points,{
-    title:'Volumen por sesión',note:'Kilos × repeticiones, sumados entre las series hechas.',value:point=>point.volume,bars:true,
+  const rangeButtons=progressRanges.map(([id,label])=>{
+    const button=el(ranges,'button','',label);
+    button.type='button';
+    button.onclick=()=>{range=id;draw();};
+    return button;
   });
+  function draw(){
+    chart.replaceChildren();
+    tabButtons.forEach((button,index)=>button.setAttribute('aria-pressed',String(index===metric)));
+    rangeButtons.forEach((button,index)=>button.setAttribute('aria-pressed',String(progressRanges[index][0]===range)));
+    const value=progressMetrics[metric][1],bars=metric===1;
+    let items=points.filter(point=>Number.isFinite(value(point)));
+    if(range==='10')items=items.slice(-10);
+    if(range==='bloque'&&items.length){const id=progressBlockId(items.at(-1));items=items.filter(point=>progressBlockId(point)===id);}
+    if(!items.length){el(chart,'p','progress-note','Aún no hay registros para esta gráfica.');return;}
+    const width=320,height=160,left=35,right=12,top=24,bottom=26;
+    const plotWidth=width-left-right,plotHeight=height-top-bottom,step=plotWidth/items.length;
+    const values=items.map(value),max=Math.max(...values),min=Math.min(...values);
+    const padding=Math.max((max-min)*.22,max*.03,1);
+    const low=bars?0:Math.max(0,Math.floor(min-padding)),high=bars?max+padding:Math.ceil(max+padding);
+    const x=index=>left+(index+.5)*step;
+    const y=amount=>top+plotHeight*(1-(amount-low)/(high-low));
+    const graph=el(chart,'div','progress-graph');
+    const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+    svg.setAttribute('viewBox','0 0 '+width+' '+height);
+    svg.setAttribute('aria-hidden','true');
+    graph.append(svg);
+    function shape(tag,attributes,text){
+      const node=document.createElementNS(svg.namespaceURI,tag);
+      for(const [name,attribute] of Object.entries(attributes))node.setAttribute(name,attribute);
+      if(text!==undefined)node.textContent=text;
+      svg.append(node);
+      return node;
+    }
+    // Bandas de color: un tramo por bloque.
+    for(let start=0;start<items.length;){
+      let end=start;
+      while(end+1<items.length&&progressBlockId(items[end+1])===progressBlockId(items[start]))end++;
+      const phase=items[start].phase||{},bandX=left+start*step,bandWidth=(end-start+1)*step;
+      shape('rect',{x:bandX,y:top,width:bandWidth,height:plotHeight,class:'progress-band','data-theme':phase.theme||'accumulation'});
+      if(bandWidth>=58)shape('text',{x:bandX+4,y:top-8,class:'progress-bandname','data-theme':phase.theme||'accumulation'},phase.name||'Sin bloque');
+      start=end+1;
+    }
+    for(const fraction of [0,.5,1]){
+      const amount=low+(high-low)*fraction,line=y(amount);
+      shape('line',{x1:left,x2:width-right,y1:line,y2:line,class:'progress-grid'});
+      shape('text',{x:left-5,y:line+3,'text-anchor':'end',class:'progress-axis'},progressNumber.format(Math.round(amount*10)/10));
+    }
+    if(!bars&&items.length>1){
+      shape('line',{x1:left,x2:width-right,y1:y(values[0]),y2:y(values[0]),class:'progress-first'});
+      shape('polyline',{points:values.map((amount,index)=>x(index)+','+y(amount)).join(' '),class:'progress-line'});
+    }
+    const marks=values.map((amount,index)=>{
+      const baseline=top+plotHeight;
+      if(bars){
+        const size=Math.min(24,step*.65);
+        return shape('rect',{x:x(index)-size/2,y:y(amount),width:size,height:Math.max(1,baseline-y(amount)),rx:3,class:'progress-bar'});
+      }
+      return shape('circle',{cx:x(index),cy:y(amount),r:4,class:'progress-point'});
+    });
+    // Mejor marca del tramo visible.
+    if(items.length>1){
+      const best=values.indexOf(max),bx=x(best),by=y(max);
+      if(!bars)shape('circle',{cx:bx,cy:by,r:8,class:'progress-record'});
+      const nearLeft=bx<left+70;
+      shape('text',{x:bx+(nearLeft?10:-10),y:Math.max(10,by-(bars?4:10)),'text-anchor':nearLeft?'start':'end',class:'progress-recordtext'},(metric===0?'Récord ':'Mejor ')+progressKg(Math.round(max*10)/10));
+    }
+    // Etiquetas de semana (una por semana, sin amontonar).
+    const labels=[];
+    items.forEach((point,index)=>{if(!labels.length||labels.at(-1).w!==point.w||labels.at(-1).cycle!==point.cycle)labels.push({index,w:point.w,cycle:point.cycle});});
+    const stride=Math.max(1,Math.ceil(labels.length/Math.floor(plotWidth/28)));
+    labels.forEach((label,i)=>{if(i%stride===0)shape('text',{x:x(label.index),y:height-8,'text-anchor':'middle',class:'progress-axis'},'S'+(label.w+1));});
+    const detail=el(chart,'p','progress-selection');
+    detail.setAttribute('aria-live','polite');
+    const controls=items.map((point,index)=>{
+      const button=el(graph,'button','progress-hit');
+      button.type='button';
+      button.style.left=(x(index)-step/2)/width*100+'%';
+      button.style.width=step/width*100+'%';
+      button.setAttribute('aria-label','Sesión '+(index+1)+', '+progressDate(point)+', '+progressKg(value(point)));
+      button.onclick=()=>select(index);
+      return button;
+    });
+    function select(index){
+      const point=items[index];
+      controls.forEach((button,i)=>{button.setAttribute('aria-pressed',String(i===index));marks[i].classList.toggle('selected',i===index);});
+      detail.replaceChildren();
+      el(detail,'strong','',metric===0?progressMark(point):progressKg(Math.round(value(point)*10)/10));
+      el(detail,'span','',' · Sem. '+(point.w+1)+' · '+progressDate(point));
+      progressBlock(detail,point);
+    }
+    select(items.length-1);
+    el(chart,'p','progress-note',['Cada punto es una sesión (la serie con más carga). Los colores son los bloques y la línea discontinua marca la primera sesión.','Kilos × repeticiones de cada sesión, sumados entre las series hechas.','Estimación de Epley con las series hechas con kilos y repeticiones.'][metric]);
+  }
+  draw();
+  // Resumen por bloque: de la primera marca a la mejor.
+  const groups=new Map();
+  for(const point of points){
+    if(!point.top)continue;
+    const id=progressBlockId(point);
+    if(!groups.has(id))groups.set(id,{phase:point.phase||{},first:point.top.weight,best:point.top.weight});
+    const group=groups.get(id);group.best=Math.max(group.best,point.top.weight);
+  }
+  if(groups.size){
+    const section=el(content,'section','progress-card');
+    el(section,'h3','','Por bloque');
+    const list=el(section,'ul','progress-blocks');
+    for(const group of groups.values()){
+      const row=el(list,'li');
+      const badge=el(row,'span','progress-phase',group.phase.name||'Sin bloque');
+      badge.dataset.theme=group.phase.theme||'accumulation';
+      el(row,'span','',group.first===group.best?progressKg(group.best):progressKg(group.first)+' → '+progressKg(group.best));
+    }
+  }
   const more=el(content,'details','progress-more');
   el(more,'summary','','Ver más');
-  drawProgressGraph(more,points,{
-    title:'1RM estimado',note:'Estimación de Epley basada en las series hechas con kilos y repeticiones.',value:point=>point.estimate,
-  });
   return more;
 }
 function openHistory(profileName,routines,initialExercise){
@@ -5512,51 +5654,11 @@ message(member.name+' ha sido eliminado.');
 });
 });
 }
-if(!config.demo){
-      const panel=element(area,'details');
-      element(panel,'summary','Invitar socio');
-      const form=element(panel,'form');
-      const name=field(form,'Nombre del socio','input');
-      name.autocomplete='off';name.maxLength=120;name.required=true;
-      const email=field(form,'Correo del socio','input');
-      email.type='email';email.autocomplete='off';email.required=true;
-      const submit=button(form,'Generar invitación',null,true);
-      submit.type='submit';
-      const result=element(panel,'div');
-      result.hidden=true;
-      const link=field(result,'Enlace privado de invitación','input');
-      link.type='url';link.readOnly=true;
-      button(result,'Copiar enlace',async()=>{
-        try {
-          await navigator.clipboard.writeText(link.value);
-          message('Enlace copiado.');
-        } catch {
-          link.focus();link.select();
-          message('El enlace está seleccionado. Puedes copiarlo con el menú del navegador.');
-        }
-      });
-      const explanation=element(result,'p','Comparte el enlace solo con el socio. Así podrá elegir su contraseña.','muted');
-      form.addEventListener('submit',event=>{
-        event.preventDefault();
-        run(submit,async()=>{
-          result.hidden=true;
-          link.value='';
-          const memberName=name.value.trim();
-          const invite=await store.createInvitation(memberName,email.value.trim());
-          if(profile!==account)return;
-          let member=members.find(item=>item.id===invite.memberId);
-          if(!member){
-            member={id:invite.memberId,name:memberName,role:'member',client:true};
-            members.push(member);
-            cards.add(member);
-          }
-          link.value=invite.url;
-          result.hidden=false;
-          await openMember(member);
-          explanation.scrollIntoView({block:'nearest'});
-          message('Invitación lista. Ya puedes asignarle una rutina a '+member.name+'.');
-        });
-      });
+    if(!config.demo){
+      const invite=element(area,'a','Invitar socio desde el portal','ibtn pri');
+      invite.href='https://gym-apolo-portal.defttomato4.chatgpt.site/#app-gym/invitar';
+      invite.target='_blank';
+      invite.rel='noopener';
     }
     return;
   }
